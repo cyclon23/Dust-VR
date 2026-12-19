@@ -1,6 +1,7 @@
 import { Suspense, useEffect, useMemo } from 'react';
 import * as THREE from 'three';
 import { useGLTF } from '@react-three/drei';
+import { clone as cloneSkinned } from 'three/examples/jsm/utils/SkeletonUtils.js';
 import type { WeaponId } from '@core/types';
 import {
   createWeaponPbrBundle,
@@ -85,25 +86,25 @@ function GlockGlbModel({ rearTritium, frontTritium }: GlbSightMaterials) {
   return (
     <group name="model-glock">
       {/*
-        Glock-18 | Fade (Full Fade FN) GLB (raw Z span = 0.999, rotated Y = PI so muzzle points -Z).
-        Scaled to 0.215m real length, leveled so rear sight (z = +0.006) & front sight (z = -0.165)
-        align strictly parallel to -Z at x = 0, y = 0.068.
+        CS2 HD Glock-18 | Moonlit Whispers GLB (raw Z span = 0.669, raw X center = -0.1075,
+        rear/front sight top = +0.2315 within 0.3mm). Rotated Y = PI so muzzle points -Z,
+        scaled to 0.214m real length (0.32), centered at x = 0, sights leveled at y = 0.068.
       */}
       <primitive
         object={cloned}
-        scale={0.215}
-        position={[0, -0.0065, -0.068]}
+        scale={0.32}
+        position={[-0.0344, -0.0061, 0.02]}
         rotation={[0, Math.PI, 0]}
       />
       {/* 2-dot rear cyan tritium micro-dots flanking the rear notch at exact y = 0.068 */}
-      <mesh position={[-0.0055, 0.068, 0.006]} material={rearTritium}>
+      <mesh position={[-0.0055, 0.068, 0.04]} material={rearTritium}>
         <boxGeometry args={[0.0018, 0.0022, 0.0018]} />
       </mesh>
-      <mesh position={[0.0055, 0.068, 0.006]} material={rearTritium}>
+      <mesh position={[0.0055, 0.068, 0.04]} material={rearTritium}>
         <boxGeometry args={[0.0018, 0.0022, 0.0018]} />
       </mesh>
       {/* Crisp tritium green front sight dot at exact x = 0, y = 0.068 */}
-      <mesh position={[0, 0.068, -0.165]} material={frontTritium}>
+      <mesh position={[0, 0.068, -0.158]} material={frontTritium}>
         <boxGeometry args={[0.0024, 0.0032, 0.0024]} />
       </mesh>
     </group>
@@ -159,15 +160,16 @@ function M4a4GlbModel({ rearTritium, frontTritium }: GlbSightMaterials) {
 function Ak47GlbModel({ rearTritium, frontTritium }: GlbSightMaterials) {
   const gltf = useGLTF('/models/ak47.glb');
   const cloned = useMemo(() => {
-    const copy = gltf.scene.clone(true);
+    const copy = cloneSkinned(gltf.scene);
     copy.traverse((obj) => {
       if ((obj as THREE.Mesh).isMesh) {
         const mesh = obj as THREE.Mesh;
         mesh.castShadow = true;
         mesh.receiveShadow = true;
+        mesh.frustumCulled = false;
         const mat = mesh.material;
         if (mat && 'envMapIntensity' in mat) {
-          (mat as THREE.MeshStandardMaterial).envMapIntensity = 1.25;
+          (mat as THREE.MeshStandardMaterial).envMapIntensity = 1.3;
         }
       }
     });
@@ -177,26 +179,24 @@ function Ak47GlbModel({ rearTritium, frontTritium }: GlbSightMaterials) {
   return (
     <group name="model-ak47">
       {/*
-        AK-47 #661 Blue Gem StatTrak GLB (raw Z span = 1.001, rotated Y = PI so muzzle points -Z).
-        Raw mesh is already horizontally level (rear sight & front sight within 0.6mm at rotX = 0);
-        centered X (+0.012) and leveled at y = -0.060 so rear tangent sight (z = -0.195) and
-        front hooded post (z = -0.540) align 100% parallel to -Z at x = 0, y = 0.068.
+        Sketchfab Game-Ready AK-47 GLB (SkinnedMesh, 6,464 tris, natively oriented muzzle -Z,
+        up +Y, charging handle +X). Scaled to 0.88m (0.00090), sights leveled at x = 0, y = 0.068.
       */}
       <primitive
         object={cloned}
-        scale={0.88}
-        position={[0.012, -0.06, -0.13]}
-        rotation={[0, Math.PI, 0]}
+        scale={0.0009}
+        position={[0, -0.116, 0.005]}
+        rotation={[0, 0, 0]}
       />
       {/* 2-dot rear cyan tritium micro-dots flanking the AK tangent notch at exact y = 0.068 */}
-      <mesh position={[-0.007, 0.068, -0.195]} material={rearTritium}>
+      <mesh position={[-0.0065, 0.068, -0.205]} material={rearTritium}>
         <boxGeometry args={[0.002, 0.0024, 0.002]} />
       </mesh>
-      <mesh position={[0.007, 0.068, -0.195]} material={rearTritium}>
+      <mesh position={[0.0065, 0.068, -0.205]} material={rearTritium}>
         <boxGeometry args={[0.002, 0.0024, 0.002]} />
       </mesh>
       {/* Crisp tritium green front sight dot centered inside the hooded front sight at x = 0, y = 0.068 */}
-      <mesh position={[0, 0.068, -0.54]} material={frontTritium}>
+      <mesh position={[0, 0.068, -0.535]} material={frontTritium}>
         <boxGeometry args={[0.0028, 0.0038, 0.0028]} />
       </mesh>
     </group>
