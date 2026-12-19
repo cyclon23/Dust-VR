@@ -16,6 +16,86 @@ const _tmpEuler = new THREE.Euler();
 const _tmpQuat = new THREE.Quaternion();
 const _tmpScale = new THREE.Vector3();
 
+/**
+ * Injects world-space 1:1 meter UV projection (zero stretching on arbitrary InstancedMesh box sizes)
+ * + subtle Dust 2 ground-contact sand weathering & sun-baked tonal variation at zero extra draw calls.
+ */
+function applyWorldSpaceBoxMaterial(
+  mat: THREE.MeshStandardMaterial,
+  tilePerMeter: number,
+  addWallWeathering: boolean
+): void {
+  mat.customProgramCacheKey = () =>
+    `dust2-wsuv-${tilePerMeter.toFixed(3)}-${addWallWeathering ? 'wall' : 'flat'}`;
+  mat.onBeforeCompile = (shader) => {
+    shader.uniforms.uDustTileScale = { value: tilePerMeter };
+    shader.vertexShader = shader.vertexShader
+      .replace(
+        '#include <common>',
+        `#include <common>
+        uniform float uDustTileScale;
+        varying vec3 vDustWorldPos;
+        varying vec3 vDustWorldNorm;`
+      )
+      .replace(
+        '#include <worldpos_vertex>',
+        `#include <worldpos_vertex>
+        vec4 dustWp = vec4( transformed, 1.0 );
+        #ifdef USE_INSTANCING
+          dustWp = instanceMatrix * dustWp;
+        #endif
+        dustWp = modelMatrix * dustWp;
+        vDustWorldPos = dustWp.xyz;
+        vec3 dustWn = objectNormal;
+        #ifdef USE_INSTANCING
+          dustWn = mat3( instanceMatrix ) * dustWn;
+        #endif
+        vDustWorldNorm = normalize( mat3( modelMatrix ) * dustWn );
+        vec3 dustAbsN = abs( vDustWorldNorm );
+        vec2 dustUv = dustAbsN.y > 0.55
+          ? vDustWorldPos.xz
+          : ( dustAbsN.x > 0.55 ? vec2( vDustWorldPos.z, vDustWorldPos.y ) : vec2( vDustWorldPos.x, vDustWorldPos.y ) );
+        dustUv *= uDustTileScale;
+        #ifdef USE_MAP
+          vMapUv = dustUv;
+        #endif
+        #ifdef USE_NORMALMAP
+          vNormalMapUv = dustUv;
+        #endif
+        #ifdef USE_ROUGHNESSMAP
+          vRoughnessMapUv = dustUv;
+        #endif
+        #ifdef USE_BUMPMAP
+          vBumpMapUv = dustUv;
+        #endif`
+      );
+
+    if (addWallWeathering) {
+      shader.fragmentShader = shader.fragmentShader
+        .replace(
+          '#include <common>',
+          `#include <common>
+          varying vec3 vDustWorldPos;
+          varying vec3 vDustWorldNorm;`
+        )
+        .replace(
+          '#include <map_fragment>',
+          `#include <map_fragment>
+          // Subtle ground-contact sand buildup + ambient occlusion near floor (0..0.95m)
+          float dustGround = 1.0 - smoothstep( 0.0, 0.95, max( 0.0, vDustWorldPos.y ) );
+          float dustBaseAo = mix( 1.0, 0.78, dustGround * ( 1.0 - abs( vDustWorldNorm.y ) ) );
+          // Gentle large-scale sun-baked plaster tonal variation so long walls never look flat
+          float dustMacro = sin( vDustWorldPos.x * 0.24 + vDustWorldPos.z * 0.17 )
+                          * cos( vDustWorldPos.z * 0.21 - vDustWorldPos.y * 0.35 ) * 0.065;
+          // Warm upper parapet sun-bleach
+          float dustSunTop = smoothstep( 2.4, 4.4, vDustWorldPos.y ) * 0.06;
+          diffuseColor.rgb *= dustBaseAo * ( 1.0 + dustMacro + dustSunTop );
+          diffuseColor.rgb = mix( diffuseColor.rgb, vec3( 0.68, 0.58, 0.43 ), dustGround * 0.22 * ( 1.0 - abs( vDustWorldNorm.y ) ) );`
+        );
+    }
+  };
+}
+
 interface InstancedBatch {
   id: string;
   materialKey: Dust2MaterialKey;
@@ -93,7 +173,7 @@ function ModularDust2Map() {
     for (const key of DUST2_MATERIAL_KEYS) {
       const spec = DUST2_PBR_DEFAULTS[key];
       const texSet = bundle.sets[key];
-      mats[key] = new THREE.MeshStandardMaterial({
+      const mat = new THREE.MeshStandardMaterial({
         map: texSet.map,
         bumpMap: texSet.bumpMap,
         bumpScale: spec.bumpScale,
@@ -101,6 +181,20 @@ function ModularDust2Map() {
         roughness: spec.roughness,
         metalness: spec.metalness,
       });
+      if (key === 'sandstoneWall') {
+        applyWorldSpaceBoxMaterial(mat, 0.42, true);
+      } else if (key === 'sandstoneTrim') {
+        applyWorldSpaceBoxMaterial(mat, 0.5, true);
+      } else if (key === 'sandFloor') {
+        applyWorldSpaceBoxMaterial(mat, 0.32, false);
+      } else if (key === 'concrete') {
+        applyWorldSpaceBoxMaterial(mat, 0.36, false);
+      } else if (key === 'woodCrate') {
+        applyWorldSpaceBoxMaterial(mat, 0.72, false);
+      } else if (key === 'metalDoor') {
+        applyWorldSpaceBoxMaterial(mat, 0.55, false);
+      }
+      mats[key] = mat;
       castGroups[key] = [];
       receiveOnlyGroups[key] = [];
     }
@@ -212,12 +306,12 @@ function ModularDust2Map() {
     };
 
     void Promise.all([
-      applySet('sandstoneWall', 'wall', 2.4, 1.2, '#e6cfab', 1.2, 0.94),
-      applySet('sandstoneTrim', 'wall', 2.0, 0.6, '#cfb082', 1.25, 0.92),
-      applySet('sandFloor', 'sand', 6.0, 6.0, '#ebd8b4', 1.15, 0.96),
-      applySet('concrete', 'concrete', 3.5, 3.5, '#dcd6c8', 1.0, 0.9),
-      applySet('woodCrate', 'wood', 1.5, 1.5, '#d6b48a', 1.2, 0.88),
-      applySet('metalDoor', 'metal', 1.5, 1.5, '#8fa3b0', 1.25, 0.65),
+      applySet('sandstoneWall', 'wall', 1, 1, '#e6cfab', 1.65, 0.92),
+      applySet('sandstoneTrim', 'wall', 1, 1, '#c9a675', 1.75, 0.9),
+      applySet('sandFloor', 'sand', 1, 1, '#ebd8b4', 1.45, 0.95),
+      applySet('concrete', 'concrete', 1, 1, '#dcd6c8', 1.35, 0.88),
+      applySet('woodCrate', 'wood', 1, 1, '#d6b48a', 1.55, 0.86),
+      applySet('metalDoor', 'metal', 1, 1, '#8fa3b0', 1.6, 0.58),
     ]);
 
     return () => {

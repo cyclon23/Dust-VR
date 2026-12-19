@@ -759,6 +759,200 @@ describe('virtualStock', () => {
     );
     expect(out.twoHandedActive).toBe(false);
   });
+
+  it('compensates foregrip vertical offset (foregripOffsetY) and ADS shoulder height so rifle barrel stays dead level', () => {
+    const state = createVirtualStockState();
+    const out = createVirtualStockResult();
+
+    // Eye-level ADS: head at 1.70m, dominant pistol grip at 1.63m (well above shoulder at 1.53m),
+    // support hand cradling AK-47 foregrip 4.8cm higher (1.678m) and 28cm forward (-0.40m).
+    const headPos = { x: 0, y: 1.7, z: 0 };
+    const domPos = { x: 0.14, y: 1.63, z: -0.12 };
+    const fgOffsetY = WEAPON_CATALOG.ak47.foregripOffset!.y;
+    const foregripPos = { x: 0.14, y: domPos.y + fgOffsetY, z: domPos.z - 0.28 };
+
+    stepVirtualStock(
+      {
+        canTwoHand: true,
+        dominantHandPos: domPos,
+        dominantHandForward: { x: 0, y: 0, z: -1 },
+        dominantHandUp: { x: 0, y: 1, z: 0 },
+        supportHandPos: foregripPos,
+        supportHandGrip: 1,
+        supportHandTracked: true,
+        foregripWorldPos: foregripPos,
+        foregripOffsetY: fgOffsetY,
+        headWorldPos: headPos,
+        torsoYaw: 0,
+        dominantHand: 'right',
+      },
+      0.016,
+      state,
+      out
+    );
+
+    expect(out.twoHandedActive).toBe(true);
+    expect(out.shoulderBlend).toBeGreaterThan(0);
+    // Without compensation, barrel would pitch upward by > +0.17 rad (~10-15 deg);
+    // with foregripOffsetY & level rearY, barrel stays dead level (|aimDir.y| < 0.005).
+    expect(Math.abs(out.aimDir.y)).toBeLessThan(0.005);
+    expect(out.aimDir.z).toBeLessThan(-0.98);
+  });
+
+  it('applies distance/grip hysteresis, occlusion grace, and zero locomotion lag while walking two-handed', () => {
+    const state = createVirtualStockState();
+    const out = createVirtualStockResult();
+    const headPos = { x: 0, y: 1.7, z: 0 };
+    const domPos = { x: 0.14, y: 1.55, z: -0.12 };
+    const foregripPos = { x: 0.14, y: 1.6, z: -0.4 };
+
+    // 0.26m away without grip (> 0.24m proximity radius) -> does NOT engage
+    stepVirtualStock(
+      {
+        canTwoHand: true,
+        dominantHandPos: domPos,
+        dominantHandForward: { x: 0, y: 0, z: -1 },
+        supportHandPos: { x: foregripPos.x + 0.26, y: foregripPos.y, z: foregripPos.z },
+        supportHandGrip: 0,
+        supportHandTracked: true,
+        foregripWorldPos: foregripPos,
+        headWorldPos: headPos,
+        torsoYaw: 0,
+        dominantHand: 'right',
+      },
+      0.016,
+      state,
+      out
+    );
+    expect(out.twoHandedActive).toBe(false);
+
+    // 0.26m away WITH grip pressed (<= 0.28m grip engage radius) -> ENGAGES
+    stepVirtualStock(
+      {
+        canTwoHand: true,
+        dominantHandPos: domPos,
+        dominantHandForward: { x: 0, y: 0, z: -1 },
+        supportHandPos: { x: foregripPos.x + 0.26, y: foregripPos.y, z: foregripPos.z },
+        supportHandGrip: 0.7,
+        supportHandTracked: true,
+        foregripWorldPos: foregripPos,
+        headWorldPos: headPos,
+        torsoYaw: 0,
+        dominantHand: 'right',
+      },
+      0.016,
+      state,
+      out
+    );
+    expect(out.twoHandedActive).toBe(true);
+
+    // Hysteresis: drifts to 0.33m (< 0.36m release) and grip dips to 0.32 (>= 0.22 release) -> stays ENGAGED
+    stepVirtualStock(
+      {
+        canTwoHand: true,
+        dominantHandPos: domPos,
+        dominantHandForward: { x: 0, y: 0, z: -1 },
+        supportHandPos: { x: foregripPos.x + 0.33, y: foregripPos.y, z: foregripPos.z },
+        supportHandGrip: 0.32,
+        supportHandTracked: true,
+        foregripWorldPos: foregripPos,
+        headWorldPos: headPos,
+        torsoYaw: 0,
+        dominantHand: 'right',
+      },
+      0.016,
+      state,
+      out
+    );
+    expect(out.twoHandedActive).toBe(true);
+
+    // Brief 1-frame Quest 3 tracking occlusion -> stays smoothly ENGAGED
+    stepVirtualStock(
+      {
+        canTwoHand: true,
+        dominantHandPos: domPos,
+        dominantHandForward: { x: 0, y: 0, z: -1 },
+        supportHandPos: { x: foregripPos.x + 0.33, y: foregripPos.y, z: foregripPos.z },
+        supportHandGrip: 0.7,
+        supportHandTracked: false,
+        foregripWorldPos: foregripPos,
+        headWorldPos: headPos,
+        torsoYaw: 0,
+        dominantHand: 'right',
+      },
+      0.016,
+      state,
+      out
+    );
+    expect(out.twoHandedActive).toBe(true);
+
+    // Walking forward at 4.6 m/s (head + hands move together) -> ZERO locomotion lag on weaponPos
+    for (let i = 1; i <= 15; i++) {
+      const dz = -4.6 * (i * 0.014);
+      const walkHead = { x: headPos.x, y: headPos.y, z: headPos.z + dz };
+      const walkDom = { x: domPos.x, y: domPos.y, z: domPos.z + dz };
+      const walkFg = { x: foregripPos.x, y: foregripPos.y, z: foregripPos.z + dz };
+      stepVirtualStock(
+        {
+          canTwoHand: true,
+          dominantHandPos: walkDom,
+          dominantHandForward: { x: 0, y: 0, z: -1 },
+          supportHandPos: walkFg,
+          supportHandGrip: 0.8,
+          supportHandTracked: true,
+          foregripWorldPos: walkFg,
+          headWorldPos: walkHead,
+          torsoYaw: 0,
+          dominantHand: 'right',
+        },
+        0.014,
+        state,
+        out
+      );
+      expect(out.twoHandedActive).toBe(true);
+      expect(Math.hypot(out.weaponPos.x - walkDom.x, out.weaponPos.y - walkDom.y, out.weaponPos.z - walkDom.z)).toBeLessThan(0.002);
+    }
+
+    // Pulling off-hand past 0.36m release radius -> cleanly disengages
+    stepVirtualStock(
+      {
+        canTwoHand: true,
+        dominantHandPos: domPos,
+        dominantHandForward: { x: 0, y: 0, z: -1 },
+        supportHandPos: { x: foregripPos.x + 0.4, y: foregripPos.y, z: foregripPos.z },
+        supportHandGrip: 0.8,
+        supportHandTracked: true,
+        foregripWorldPos: foregripPos,
+        headWorldPos: headPos,
+        torsoYaw: 0,
+        dominantHand: 'right',
+      },
+      0.016,
+      state,
+      out
+    );
+    expect(out.twoHandedActive).toBe(false);
+
+    // Proximity engage within 0.24m (without grip button) -> engages cleanly
+    stepVirtualStock(
+      {
+        canTwoHand: true,
+        dominantHandPos: domPos,
+        dominantHandForward: { x: 0, y: 0, z: -1 },
+        supportHandPos: { x: foregripPos.x + 0.2, y: foregripPos.y, z: foregripPos.z },
+        supportHandGrip: 0,
+        supportHandTracked: true,
+        foregripWorldPos: foregripPos,
+        headWorldPos: headPos,
+        torsoYaw: 0,
+        dominantHand: 'right',
+      },
+      0.016,
+      state,
+      out
+    );
+    expect(out.twoHandedActive).toBe(true);
+  });
 });
 
 describe('ballistics & anti-barrel clipping', () => {

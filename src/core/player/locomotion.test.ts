@@ -7,6 +7,7 @@ import {
   CAPSULE_STANDING_HEIGHT,
   FOOTSTEP_STRIDE_M,
   JUMP_VELOCITY_MPS,
+  MAX_HEAD_WALL_PUSHBACK_M,
   RUN_SPEED_MPS,
   computeAntiWallhack,
   computeCapsuleHeight,
@@ -232,6 +233,30 @@ describe('Tactical VR locomotion (pure core)', () => {
       expect(wallPeek.penetration).toBeGreaterThan(0.05);
       expect(wallPeek.wallFade).toBeGreaterThan(0.5);
       expect(wallPeek.pushback.x).toBeGreaterThan(0); // Pushes back East (+X) out of wall
+    });
+
+    it('clamps head-wall pushback magnitude to <= 0.35m so leaning into thick walls never flings XROrigin', () => {
+      const extreme = computeAntiWallhack(1.25, { x: 1, y: 0, z: 0 });
+      expect(extreme.wallFade).toBe(1);
+      expect(Math.hypot(extreme.pushback.x, extreme.pushback.z)).toBeLessThanOrEqual(
+        MAX_HEAD_WALL_PUSHBACK_M + 1e-6
+      );
+
+      const thickWall = {
+        id: 'thick-test-wall',
+        min: { x: -2, y: 0, z: -2 },
+        max: { x: 2, y: 3, z: 2 },
+        center: { x: 0, y: 1.5, z: 0 },
+        halfExtents: { x: 2, y: 1.5, z: 2 },
+        isAxisAligned: true,
+        surface: 'concrete' as const,
+        category: 'wall' as const,
+        blocksWallhack: true,
+      };
+      const deepInside = resolveHeadWallCollision({ x: 0, y: 1.65, z: 0 }, [thickWall]);
+      const pushLen = Math.hypot(deepInside.pushback.x, deepInside.pushback.z);
+      expect(pushLen).toBeGreaterThan(0.3);
+      expect(pushLen).toBeLessThanOrEqual(MAX_HEAD_WALL_PUSHBACK_M + 1e-6);
     });
   });
 

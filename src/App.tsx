@@ -11,6 +11,7 @@ import { DiegeticWristHud } from '@ui/DiegeticWristHud';
 import { DesktopOverlay } from '@ui/DesktopOverlay';
 import { Dust2Map } from '@world/map/Dust2Map';
 import { DesertAtmosphere } from '@world/map/DesertAtmosphere';
+import { DynamicLighting } from '@world/map/DynamicLighting';
 import { DesertEnvironment } from '@world/materials/DesertEnvironment';
 import { PlayerRig } from '@entities/player/PlayerRig';
 import { WeaponSystem } from '@entities/weapons/WeaponSystem';
@@ -216,24 +217,8 @@ function DustVrGameApp() {
           <color attach="background" args={['#e3cba4']} />
           <fog attach="fog" args={['#e3cba4', 56, 195]} />
           <DesertAtmosphere />
-          <DesertEnvironment intensity={0.68} />
-          <hemisphereLight args={['#dbeafe', '#a68454', 0.78]} />
-          <directionalLight
-            position={[38, 52, 26]}
-            intensity={1.55}
-            color="#fff1d2"
-            castShadow
-            shadow-mapSize-width={1024}
-            shadow-mapSize-height={1024}
-            shadow-bias={-0.0004}
-            shadow-normalBias={0.035}
-            shadow-camera-left={-50}
-            shadow-camera-right={50}
-            shadow-camera-top={50}
-            shadow-camera-bottom={-50}
-            shadow-camera-near={5}
-            shadow-camera-far={150}
-          />
+          <DesertEnvironment intensity={0.78} />
+          <DynamicLighting />
 
           {/* Input polling & metrics run first in mount order before PlayerRig */}
           <RuntimeLoop

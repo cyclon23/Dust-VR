@@ -36,6 +36,7 @@ export const FOOTSTEP_NOISE_RADIUS_M = 14.0;
 export const HEAD_WALL_RADIUS_M = 0.16;
 export const WALL_FADE_START_M = 0.01;
 export const WALL_FADE_FULL_M = 0.12;
+export const MAX_HEAD_WALL_PUSHBACK_M = 0.35;
 
 export interface LocomotionState {
   verticalVelocity: number;
@@ -274,11 +275,12 @@ export function computeAntiWallhack(
     1
   );
 
+  const clampedPush = Math.min(penetrationDepth, MAX_HEAD_WALL_PUSHBACK_M);
   const nLen = Math.hypot(outwardNormal.x, outwardNormal.z);
   if (nLen > 1e-6) {
-    pushback.x = (outwardNormal.x / nLen) * penetrationDepth;
+    pushback.x = (outwardNormal.x / nLen) * clampedPush;
     pushback.y = 0;
-    pushback.z = (outwardNormal.z / nLen) * penetrationDepth;
+    pushback.z = (outwardNormal.z / nLen) * clampedPush;
   } else {
     pushback.x = 0;
     pushback.y = 0;

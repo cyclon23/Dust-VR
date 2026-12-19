@@ -120,11 +120,43 @@ export function DesertEnvironment({ intensity = 0.65 }: DesertEnvironmentProps) 
     scene.environment = renderTarget.texture;
     scene.environmentIntensity = intensity;
 
+    // Upgrade IBL to real 2K photographic Poly Haven desert sky once loaded
+    let cancelled = false;
+    let photoEnvRT: THREE.WebGLRenderTarget | null = null;
+    const loader = new THREE.TextureLoader();
+    loader.load(
+      '/textures/sky/desert_sky_2k.jpg',
+      (tex) => {
+        if (cancelled) {
+          tex.dispose();
+          return;
+        }
+        tex.colorSpace = THREE.SRGBColorSpace;
+        tex.mapping = THREE.EquirectangularReflectionMapping;
+        const pmrem = new THREE.PMREMGenerator(gl);
+        pmrem.compileEquirectangularShader();
+        photoEnvRT = pmrem.fromEquirectangular(tex);
+        pmrem.dispose();
+        tex.dispose();
+
+        scene.environment = photoEnvRT.texture;
+      },
+      undefined,
+      () => {
+        // Keep procedural PMREM fallback if sky image unavailable
+      }
+    );
+
     return () => {
-      if (scene.environment === renderTarget.texture) {
+      cancelled = true;
+      if (
+        scene.environment === renderTarget.texture ||
+        (photoEnvRT && scene.environment === photoEnvRT.texture)
+      ) {
         scene.environment = prevEnvironment;
         scene.environmentIntensity = prevIntensity;
       }
+      photoEnvRT?.dispose();
       renderTarget.dispose();
     };
   }, [gl, scene, intensity]);

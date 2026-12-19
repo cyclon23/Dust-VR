@@ -51,6 +51,10 @@ const INITIAL_HALF_HEIGHT = computeCapsuleHalfHeight(CAPSULE_STANDING_HEIGHT);
 const CHARACTER_SKIN_OFFSET = 0.02;
 const MAX_SLOPE_CLIMB_RAD = (50 * Math.PI) / 180;
 const MIN_SLOPE_SLIDE_RAD = (55 * Math.PI) / 180;
+const MAX_FRAME_HORIZ_STEP_M = 0.6;
+const MAX_FRAME_UP_STEP_M = 1.2;
+const MAX_FRAME_DOWN_STEP_M = 2.5;
+const SAFETY_FLOOR_Y = -4.5;
 
 export interface PlayerRigProps {
   /** Invoked on spawn/respawn so DesktopAdapter aligns look yaw with the spawn slot. */
@@ -87,6 +91,12 @@ export function PlayerRig({ onSpawnLookYaw, respawnSignal = 0 }: PlayerRigProps)
   const pendingTeleportRef = useRef<{ x: number; y: number; z: number; yaw: number } | null>(null);
 
   const initialSpawn = useMemo(() => getSpawnSlot(useUiStore.getState().playerTeam, 0), []);
+  // Continuous local kinematic position prevents Rapier 60 Hz vs Quest 3 72/90 Hz micro-stutter
+  const kinematicPosRef = useRef({
+    x: initialSpawn.position.x,
+    y: initialSpawn.position.y,
+    z: initialSpawn.position.z,
+  });
   const lastValidGroundPosRef = useRef({
     x: initialSpawn.position.x,
     y: initialSpawn.position.y,
@@ -188,11 +198,14 @@ export function PlayerRig({ onSpawnLookYaw, respawnSignal = 0 }: PlayerRigProps)
     const pending = pendingTeleportRef.current;
     if (pending) {
       pendingTeleportRef.current = null;
+      kinematicPosRef.current.x = pending.x;
+      kinematicPosRef.current.y = pending.y;
+      kinematicPosRef.current.z = pending.z;
       _nextBodyPos.x = pending.x;
       _nextBodyPos.y = pending.y;
       _nextBodyPos.z = pending.z;
-      body.setNextKinematicTranslation(_nextBodyPos);
       body.setTranslation(_nextBodyPos, true);
+      body.setNextKinematicTranslation(_nextBodyPos);
 
       locoState.verticalVelocity = 0;
       locoState.footstepDistanceAccum = 0;
@@ -328,36 +341,78 @@ export function PlayerRig({ onSpawnLookYaw, respawnSignal = 0 }: PlayerRigProps)
     }
 
     // 4. Solve collision + autostep + ramps via Rapier CharacterController
-    _desiredMove.x = _locomotionStep.desiredDelta.x + roomDeltaWorldX;
-    _desiredMove.y = _locomotionStep.desiredDelta.y;
-    _desiredMove.z = _locomotionStep.desiredDelta.z + roomDeltaWorldZ;
+    _desiredMove.x = Number.isFinite(_locomotionStep.desiredDelta.x + roomDeltaWorldX)
+      ? _locomotionStep.desiredDelta.x + roomDeltaWorldX
+      : 0;
+    _desiredMove.y = Number.isFinite(_locomotionStep.desiredDelta.y)
+      ? _locomotionStep.desiredDelta.y
+      : 0;
+    _desiredMove.z = Number.isFinite(_locomotionStep.desiredDelta.z + roomDeltaWorldZ)
+      ? _locomotionStep.desiredDelta.z + roomDeltaWorldZ
+      : 0;
 
     controller.computeColliderMovement(collider, _desiredMove);
     const computed = controller.computedMovement();
     const grounded = controller.computedGrounded();
     groundedRef.current = grounded;
 
+    // Sanitize non-finite values & clamp single-frame displacement so Rapier corner edge-cases
+    // can never launch the player out of bounds or trigger the safety floor teleport.
+    let cx = Number.isFinite(computed.x) ? computed.x : 0;
+    let cy = Number.isFinite(computed.y) ? computed.y : 0;
+    let cz = Number.isFinite(computed.z) ? computed.z : 0;
+
+    const horizDisp = Math.hypot(cx, cz);
+    if (horizDisp > MAX_FRAME_HORIZ_STEP_M) {
+      const scale = MAX_FRAME_HORIZ_STEP_M / horizDisp;
+      cx *= scale;
+      cz *= scale;
+    }
+    if (cy > MAX_FRAME_UP_STEP_M) {
+      cy = MAX_FRAME_UP_STEP_M;
+    } else if (cy < -MAX_FRAME_DOWN_STEP_M) {
+      cy = -MAX_FRAME_DOWN_STEP_M;
+    }
+
     // Reset upward velocity if hitting a ceiling
-    if (locoState.verticalVelocity > 0 && computed.y < _desiredMove.y * 0.25) {
+    if (locoState.verticalVelocity > 0 && cy < _desiredMove.y * 0.25) {
       locoState.verticalVelocity = 0;
     }
 
-    const currentPos = body.translation();
-    _nextBodyPos.x = currentPos.x + computed.x;
-    _nextBodyPos.y = currentPos.y + computed.y;
-    _nextBodyPos.z = currentPos.z + computed.z;
+    // Accumulate onto continuous local kinematicPosRef (eliminates 60 Hz vs 72/90 Hz stutter)
+    const kinPos = kinematicPosRef.current;
+    kinPos.x += cx;
+    kinPos.y += cy;
+    kinPos.z += cz;
+    _nextBodyPos.x = kinPos.x;
+    _nextBodyPos.y = kinPos.y;
+    _nextBodyPos.z = kinPos.z;
 
-    // Record last valid grounded position (above Pit floor y = -1.20) for safety floor recovery
-    if (grounded && _nextBodyPos.y >= -2.5) {
+    const posFinite =
+      Number.isFinite(_nextBodyPos.x) &&
+      Number.isFinite(_nextBodyPos.y) &&
+      Number.isFinite(_nextBodyPos.z);
+
+    // Record last valid grounded / stable-floor position (above Pit floor y = -1.20)
+    if (
+      posFinite &&
+      _nextBodyPos.y >= -2.5 &&
+      (grounded || (Math.abs(cy) < 0.05 && Math.abs(locoState.verticalVelocity) <= 0.5))
+    ) {
       lastValidGroundPosRef.current.x = _nextBodyPos.x;
       lastValidGroundPosRef.current.y = _nextBodyPos.y;
       lastValidGroundPosRef.current.z = _nextBodyPos.z;
     }
 
-    // Safety floor: if player ever drops below y = -4.0, recover cleanly to last valid ground point
-    if (_nextBodyPos.y < -4.0) {
+    // Safety floor: only recover if player genuinely fell below y = -4.5 (or became non-finite)
+    if (!posFinite || _nextBodyPos.y < SAFETY_FLOOR_Y) {
       const safe = lastValidGroundPosRef.current;
-      if (safe.y >= -2.5) {
+      const safeValid =
+        Number.isFinite(safe.x) &&
+        Number.isFinite(safe.y) &&
+        Number.isFinite(safe.z) &&
+        safe.y >= -2.5;
+      if (safeValid) {
         _nextBodyPos.x = safe.x;
         _nextBodyPos.y = safe.y + 0.08;
         _nextBodyPos.z = safe.z;
@@ -367,12 +422,17 @@ export function PlayerRig({ onSpawnLookYaw, respawnSignal = 0 }: PlayerRigProps)
         _nextBodyPos.y = safeSpawn.position.y + 0.08;
         _nextBodyPos.z = safeSpawn.position.z;
       }
+      kinPos.x = _nextBodyPos.x;
+      kinPos.y = _nextBodyPos.y;
+      kinPos.z = _nextBodyPos.z;
       locoState.verticalVelocity = 0;
       groundedRef.current = true;
       body.setTranslation(_nextBodyPos, true);
+      body.setNextKinematicTranslation(_nextBodyPos);
+    } else {
+      body.setTranslation(_nextBodyPos, false);
+      body.setNextKinematicTranslation(_nextBodyPos);
     }
-
-    body.setNextKinematicTranslation(_nextBodyPos);
 
     // 5. Anti-wallhack head penetration check & pushback
     _headWorld.x = _nextBodyPos.x;
@@ -380,9 +440,21 @@ export function PlayerRig({ onSpawnLookYaw, respawnSignal = 0 }: PlayerRigProps)
     _headWorld.z = _nextBodyPos.z;
 
     if (isPresenting) {
-      // Check intended roomscale lean against wall boxes to detect head-in-wall peaking
-      const blockedRoomX = roomDeltaWorldX - (computed.x - _locomotionStep.desiredDelta.x);
-      const blockedRoomZ = roomDeltaWorldZ - (computed.z - _locomotionStep.desiredDelta.z);
+      // Check intended roomscale lean against wall boxes without attributing blocked stick movement
+      const rawBlockedX = roomDeltaWorldX - (cx - _locomotionStep.desiredDelta.x);
+      const rawBlockedZ = roomDeltaWorldZ - (cz - _locomotionStep.desiredDelta.z);
+      const blockedRoomX =
+        roomDeltaWorldX > 1e-5
+          ? Math.max(0, Math.min(roomDeltaWorldX, rawBlockedX))
+          : roomDeltaWorldX < -1e-5
+            ? Math.min(0, Math.max(roomDeltaWorldX, rawBlockedX))
+            : 0;
+      const blockedRoomZ =
+        roomDeltaWorldZ > 1e-5
+          ? Math.max(0, Math.min(roomDeltaWorldZ, rawBlockedZ))
+          : roomDeltaWorldZ < -1e-5
+            ? Math.min(0, Math.max(roomDeltaWorldZ, rawBlockedZ))
+            : 0;
       _rawLeanHead.x = _headWorld.x + blockedRoomX;
       _rawLeanHead.y = _headWorld.y;
       _rawLeanHead.z = _headWorld.z + blockedRoomZ;
@@ -514,9 +586,9 @@ export function PlayerRig({ onSpawnLookYaw, respawnSignal = 0 }: PlayerRigProps)
     liveFrameState.playerHeadWorldPos.y = _headWorld.y;
     liveFrameState.playerHeadWorldPos.z = _headWorld.z + _wallResult.pushback.z;
 
-    liveFrameState.playerVelocity.x = computed.x / clampedDt;
-    liveFrameState.playerVelocity.y = computed.y / clampedDt;
-    liveFrameState.playerVelocity.z = computed.z / clampedDt;
+    liveFrameState.playerVelocity.x = cx / clampedDt;
+    liveFrameState.playerVelocity.y = cy / clampedDt;
+    liveFrameState.playerVelocity.z = cz / clampedDt;
 
     liveFrameState.playerCrouchRatio = _locomotionStep.crouchRatio;
     liveFrameState.playerIsStealth = _locomotionStep.isStealth;

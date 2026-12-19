@@ -107,6 +107,7 @@ interface ImpactMarkInstance {
 const _domQuat = new THREE.Quaternion();
 const _supQuat = new THREE.Quaternion();
 const _aimQuat = new THREE.Quaternion();
+const _targetAimQuat = new THREE.Quaternion();
 const _weaponQuat = new THREE.Quaternion();
 const _recoilQuat = new THREE.Quaternion();
 const _reloadQuat = new THREE.Quaternion();
@@ -143,6 +144,7 @@ const _weaponStepOut = createWeaponStepResult();
 
 const _domPos = { x: 0, y: 0, z: 0 };
 const _domFwd = { x: 0, y: 0, z: -1 };
+const _domUp = { x: 0, y: 1, z: 0 };
 const _supPos = { x: 0, y: 0, z: 0 };
 const _foregripWorld = { x: 0, y: 0, z: 0 };
 const _breechWorld = { x: 0, y: 0, z: 0 };
@@ -268,6 +270,12 @@ export function WeaponSystem({ onTriggerHaptics, resetSignal = 0 }: WeaponSystem
     createTeamLoadout(useUiStore.getState().playerTeam)
   );
   const virtualStockStateRef = useRef(createVirtualStockState());
+  const smoothedAimQuatRef = useRef(new THREE.Quaternion());
+  const aimQuatInitRef = useRef(false);
+  const prevTwoHandedRef = useRef(false);
+  const twoHandReleaseBlendRef = useRef(0);
+  const lastRigYawWeaponRef = useRef(0);
+  const hasRigYawWeaponRef = useRef(false);
   const torsoYawRef = useRef(0);
   const prevDomGripRef = useRef(false);
   const reloadTiltRef = useRef(0);
@@ -477,6 +485,14 @@ export function WeaponSystem({ onTriggerHaptics, resetSignal = 0 }: WeaponSystem
       loadoutRef.current = nextLoadout;
       virtualStockStateRef.current.twoHandedActive = false;
       virtualStockStateRef.current.initialized = false;
+      virtualStockStateRef.current.hasRigYaw = false;
+      virtualStockStateRef.current.trackingLossTimer = 0;
+      virtualStockStateRef.current.engagedByGrip = false;
+      virtualStockStateRef.current.gripReleasedLatch = false;
+      aimQuatInitRef.current = false;
+      prevTwoHandedRef.current = false;
+      twoHandReleaseBlendRef.current = 0;
+      hasRigYawWeaponRef.current = false;
       reloadTiltRef.current = 0;
       reloadSnapRef.current = 0;
       for (let i = 0; i < ALL_WEAPON_IDS.length; i++) {
@@ -603,6 +619,13 @@ export function WeaponSystem({ onTriggerHaptics, resetSignal = 0 }: WeaponSystem
           reloadSnapRef.current = 0;
           virtualStockStateRef.current.twoHandedActive = false;
           virtualStockStateRef.current.initialized = false;
+          virtualStockStateRef.current.hasRigYaw = false;
+          virtualStockStateRef.current.trackingLossTimer = 0;
+          virtualStockStateRef.current.engagedByGrip = false;
+          virtualStockStateRef.current.gripReleasedLatch = false;
+          aimQuatInitRef.current = false;
+          prevTwoHandedRef.current = false;
+          twoHandReleaseBlendRef.current = 0;
           onTriggerHaptics?.({ hand: dominantHand, intensity: 0.25, durationMs: 25 });
         }
       }
@@ -627,37 +650,61 @@ export function WeaponSystem({ onTriggerHaptics, resetSignal = 0 }: WeaponSystem
     _supPos.z = supWorldPos.z;
     _supQuat.set(supWorldQuat.x, supWorldQuat.y, supWorldQuat.z, supWorldQuat.w);
 
-    // Dominant hand forward (-Z)
+    // Dominant hand forward (-Z) and local up (+Y)
     _tmpVecA.set(0, 0, -1).applyQuaternion(_domQuat);
     _domFwd.x = _tmpVecA.x;
     _domFwd.y = _tmpVecA.y;
     _domFwd.z = _tmpVecA.z;
 
+    _tmpVecA.set(0, 1, 0).applyQuaternion(_domQuat);
+    _domUp.x = _tmpVecA.x;
+    _domUp.y = _tmpVecA.y;
+    _domUp.z = _tmpVecA.z;
+
+    const currentRigYaw = liveFrameState.playerRigYaw;
+    if (aimQuatInitRef.current && hasRigYawWeaponRef.current) {
+      const dYaw = currentRigYaw - lastRigYawWeaponRef.current;
+      if (Math.abs(dYaw) > 1e-6) {
+        _slotOffsetQuat.setFromAxisAngle(_upAxis, dYaw);
+        smoothedAimQuatRef.current.premultiply(_slotOffsetQuat);
+      }
+    }
+    lastRigYawWeaponRef.current = currentRigYaw;
+    hasRigYawWeaponRef.current = true;
+
     const canTwoHand = activeDef !== null && activeDef.foregripOffset !== null;
     let twoHandedActive = false;
 
     if (activeDef && canTwoHand && activeDef.foregripOffset) {
-      // Estimate current foregrip world position along dominant hand pose
+      // Compute foregrip world position along actual rifle orientation while already two-handed
+      // (prevents dominant wrist twist from swinging foregrip away and falsely dropping two-hand grip)
+      const foregripBasisQuat =
+        virtualStockStateRef.current.twoHandedActive && aimQuatInitRef.current
+          ? smoothedAimQuatRef.current
+          : _domQuat;
       _tmpVecB
         .set(activeDef.foregripOffset.x, activeDef.foregripOffset.y, activeDef.foregripOffset.z)
-        .applyQuaternion(_domQuat);
+        .applyQuaternion(foregripBasisQuat);
       _foregripWorld.x = _domPos.x + _tmpVecB.x;
       _foregripWorld.y = _domPos.y + _tmpVecB.y;
       _foregripWorld.z = _domPos.z + _tmpVecB.z;
 
       if (input.mode === 'vr') {
-        // Full 6DoF VR two-handed virtual stock with virtual shoulder anchoring & jitter filter
+        // Full 6DoF VR two-handed virtual stock with hysteresis, vertical foregrip compensation & smoothing
         stepVirtualStock(
           {
             canTwoHand: true,
             dominantHandPos: _domPos,
             dominantHandForward: _domFwd,
+            dominantHandUp: _domUp,
             supportHandPos: _supPos,
             supportHandGrip: supInput.grip,
             supportHandTracked: supInput.tracked,
             foregripWorldPos: _foregripWorld,
+            foregripOffsetY: activeDef.foregripOffset.y,
             headWorldPos: liveFrameState.playerHeadWorldPos,
             torsoYaw: torsoYawRef.current,
+            rigYaw: currentRigYaw,
             dominantHand,
           },
           clampedDt,
@@ -679,6 +726,8 @@ export function WeaponSystem({ onTriggerHaptics, resetSignal = 0 }: WeaponSystem
       }
     } else {
       virtualStockStateRef.current.twoHandedActive = false;
+      virtualStockStateRef.current.engagedByGrip = false;
+      virtualStockStateRef.current.trackingLossTimer = 0;
       _stockResult.twoHandedActive = false;
       _stockResult.weaponPos.x = _domPos.x;
       _stockResult.weaponPos.y = _domPos.y;
@@ -689,11 +738,11 @@ export function WeaponSystem({ onTriggerHaptics, resetSignal = 0 }: WeaponSystem
       _stockResult.shoulderBlend = 0;
     }
 
-    // Build clean true aim orientation `_aimQuat` (preserves dominant roll when two-handing in VR)
+    // Build clean true aim orientation `_targetAimQuat` (preserves dominant roll when two-handing in VR)
     // Visual sway, recoil kick, and reload tilt are applied ONLY to `_weaponQuat`, NEVER to `_aimQuat`
     if (twoHandedActive && input.mode === 'vr') {
       _tmpVecA.set(_stockResult.aimDir.x, _stockResult.aimDir.y, _stockResult.aimDir.z).normalize();
-      _tmpVecB.set(0, 1, 0).applyQuaternion(_domQuat);
+      _tmpVecB.set(_domUp.x, _domUp.y, _domUp.z);
       // Orthonormal basis: forward = -Z = aimDir -> +Z = -aimDir
       _tmpVecC.crossVectors(_tmpVecB, _tmpVecA);
       if (_tmpVecC.lengthSq() < 1e-4) {
@@ -706,10 +755,41 @@ export function WeaponSystem({ onTriggerHaptics, resetSignal = 0 }: WeaponSystem
       _tmpVecB.crossVectors(_tmpVecC, _tmpVecA).normalize();
       // Basis columns: X = right (_tmpVecC), Y = up (_tmpVecB), Z = -aimDir
       _tmpMatrix.makeBasis(_tmpVecC, _tmpVecB, _tmpVecA.negate());
-      _aimQuat.setFromRotationMatrix(_tmpMatrix);
+      _targetAimQuat.setFromRotationMatrix(_tmpMatrix);
     } else {
-      _aimQuat.copy(_domQuat);
+      _targetAimQuat.copy(_domQuat);
     }
+
+    if (twoHandedActive !== prevTwoHandedRef.current) {
+      prevTwoHandedRef.current = twoHandedActive;
+      if (!twoHandedActive && input.mode === 'vr') {
+        twoHandReleaseBlendRef.current = 1.0;
+      }
+    }
+
+    // Smoothly slerp VR two-handed orientation & 1-hand <-> 2-hand transitions (zero sudden jumps)
+    if (input.mode === 'vr' && aimQuatInitRef.current) {
+      if (twoHandedActive) {
+        twoHandReleaseBlendRef.current = 0;
+        const orientAlpha = 1 - Math.exp(-28 * clampedDt);
+        smoothedAimQuatRef.current.slerp(_targetAimQuat, orientAlpha);
+      } else if (twoHandReleaseBlendRef.current > 0.005) {
+        const releaseAlpha = 1 - Math.exp(-22 * clampedDt);
+        smoothedAimQuatRef.current.slerp(_targetAimQuat, releaseAlpha);
+        twoHandReleaseBlendRef.current *= Math.exp(-16 * clampedDt);
+        if (smoothedAimQuatRef.current.angleTo(_targetAimQuat) < 0.004) {
+          twoHandReleaseBlendRef.current = 0;
+        }
+      } else {
+        smoothedAimQuatRef.current.copy(_targetAimQuat);
+      }
+    } else {
+      smoothedAimQuatRef.current.copy(_targetAimQuat);
+      aimQuatInitRef.current = true;
+      twoHandReleaseBlendRef.current = 0;
+    }
+
+    _aimQuat.copy(smoothedAimQuatRef.current);
     _weaponQuat.copy(_aimQuat);
 
     // 5. Step pure weapon state machine (cadence, reload, dry-fire, visual recoil)

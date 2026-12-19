@@ -42,6 +42,14 @@ export class WebXRAdapter implements InputAdapter {
   private prevPrimaryRight = false;
   private prevSecondaryRight = false;
   private initializedPrev = false;
+  // Lock each hand to gripSpace once observed so a momentary gripSpace drop
+  // never falls back to targetRaySpace and flips the -0.48 rad pitch alignment.
+  private leftUsedGripSpace = false;
+  private rightUsedGripSpace = false;
+  // Require a deliberate stationary 1.5s hold on left thumbstick click (L3) to skip round,
+  // preventing accidental respawn-to-spawn when pushing the walking stick hard against a wall.
+  private leftStickSkipHoldSec = 0;
+  private leftStickSkipFired = false;
 
   setFrameContext(
     session: XRSession | null,
@@ -57,12 +65,20 @@ export class WebXRAdapter implements InputAdapter {
 
   attach(): void {
     this.initializedPrev = false;
+    this.leftUsedGripSpace = false;
+    this.rightUsedGripSpace = false;
+    this.leftStickSkipHoldSec = 0;
+    this.leftStickSkipFired = false;
   }
 
   detach(): void {
     this.snapshot.session = null;
     this.snapshot.referenceSpace = null;
     this.snapshot.frame = null;
+    this.leftUsedGripSpace = false;
+    this.rightUsedGripSpace = false;
+    this.leftStickSkipHoldSec = 0;
+    this.leftStickSkipFired = false;
   }
 
   poll(dt: number, out: InputPoseState): void {
@@ -140,33 +156,63 @@ export class WebXRAdapter implements InputAdapter {
       const handOut = isLeft ? out.leftHand : out.rightHand;
       const prevVec = isLeft ? _prevLeft : _prevRight;
 
-      const space = source.gripSpace ?? source.targetRaySpace;
+      const hasGripSpace = source.gripSpace !== null && source.gripSpace !== undefined;
+      if (hasGripSpace) {
+        if (isLeft) this.leftUsedGripSpace = true;
+        else this.rightUsedGripSpace = true;
+      }
+      const lockedToGripSpace = isLeft ? this.leftUsedGripSpace : this.rightUsedGripSpace;
+      // Once gripSpace is active for this hand, never fall back to targetRaySpace on a momentary drop
+      const space = hasGripSpace
+        ? source.gripSpace
+        : lockedToGripSpace
+          ? null
+          : source.targetRaySpace;
+
       if (space) {
         const pose = frame.getPose(space, referenceSpace);
         if (pose) {
           const t = pose.transform;
-          handOut.pose.linearVelocity.x = (t.position.x - prevVec.x) / safeDt;
-          handOut.pose.linearVelocity.y = (t.position.y - prevVec.y) / safeDt;
-          handOut.pose.linearVelocity.z = (t.position.z - prevVec.z) / safeDt;
+          const posOk =
+            Number.isFinite(t.position.x) &&
+            Number.isFinite(t.position.y) &&
+            Number.isFinite(t.position.z);
+          const quatOk =
+            Number.isFinite(t.orientation.x) &&
+            Number.isFinite(t.orientation.y) &&
+            Number.isFinite(t.orientation.z) &&
+            Number.isFinite(t.orientation.w);
 
-          handOut.pose.position.x = t.position.x;
-          handOut.pose.position.y = t.position.y;
-          handOut.pose.position.z = t.position.z;
-          // Apply Quest 3 natural firearm pitch alignment on gripSpace
-          _quat.set(t.orientation.x, t.orientation.y, t.orientation.z, t.orientation.w);
-          if (space === source.gripSpace) {
-            _quat.multiply(_gripPitchOffset);
+          if (posOk && quatOk) {
+            handOut.pose.linearVelocity.x = (t.position.x - prevVec.x) / safeDt;
+            handOut.pose.linearVelocity.y = (t.position.y - prevVec.y) / safeDt;
+            handOut.pose.linearVelocity.z = (t.position.z - prevVec.z) / safeDt;
+
+            handOut.pose.position.x = t.position.x;
+            handOut.pose.position.y = t.position.y;
+            handOut.pose.position.z = t.position.z;
+            // Apply Quest 3 natural firearm pitch alignment strictly once on fresh gripSpace orientation
+            _quat.set(t.orientation.x, t.orientation.y, t.orientation.z, t.orientation.w);
+            if (hasGripSpace && space === source.gripSpace) {
+              _quat.multiply(_gripPitchOffset);
+            }
+            _quat.normalize();
+            handOut.pose.quaternion.x = _quat.x;
+            handOut.pose.quaternion.y = _quat.y;
+            handOut.pose.quaternion.z = _quat.z;
+            handOut.pose.quaternion.w = _quat.w;
+            handOut.tracked = true;
+
+            prevVec.set(t.position.x, t.position.y, t.position.z);
+          } else {
+            handOut.tracked = false;
           }
-          handOut.pose.quaternion.x = _quat.x;
-          handOut.pose.quaternion.y = _quat.y;
-          handOut.pose.quaternion.z = _quat.z;
-          handOut.pose.quaternion.w = _quat.w;
-          handOut.tracked = true;
-
-          prevVec.set(t.position.x, t.position.y, t.position.z);
         } else {
           handOut.tracked = false;
         }
+      } else if (lockedToGripSpace) {
+        // Ignore secondary non-gripSpace sources (e.g. hand tracking) once controller gripSpace is active
+        continue;
       }
 
       const gp = source.gamepad;
@@ -196,8 +242,18 @@ export class WebXRAdapter implements InputAdapter {
         if (handOut.secondaryBtn && !this.prevSecondaryLeft) {
           out.calibrateHeightBtn = true;
         }
-        if (handOut.thumbstickClick) {
-          out.skipRoundBtn = true;
+        // Require deliberate stationary 1.5s L3 hold to skip round (never trigger while walking!)
+        if (handOut.thumbstickClick && Math.hypot(axisX, axisY) < 0.25) {
+          this.leftStickSkipHoldSec += safeDt;
+          if (this.leftStickSkipHoldSec >= 1.5 && !this.leftStickSkipFired) {
+            out.skipRoundBtn = true;
+            this.leftStickSkipFired = true;
+          }
+        } else {
+          this.leftStickSkipHoldSec = 0;
+          if (!handOut.thumbstickClick) {
+            this.leftStickSkipFired = false;
+          }
         }
         this.prevPrimaryLeft = handOut.primaryBtn;
         this.prevSecondaryLeft = handOut.secondaryBtn;

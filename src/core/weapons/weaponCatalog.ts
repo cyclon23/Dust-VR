@@ -224,7 +224,7 @@ export const WEAPON_CATALOG: Readonly<Record<WeaponId, WeaponDefinition>> = {
     breechOffset: { x: 0, y: 0.016, z: -0.04 },
     muzzleOffset: { x: 0, y: 0.016, z: -0.575 },
     ejectionOffset: { x: 0.025, y: 0.028, z: -0.07 },
-    foregripOffset: { x: 0, y: 0.01, z: -0.28 },
+    foregripOffset: { x: 0, y: 0.048, z: -0.28 },
     sightHeightM: 0.068,
     spread: {
       baseStandingRad: 0.00045,
@@ -282,7 +282,7 @@ export const WEAPON_CATALOG: Readonly<Record<WeaponId, WeaponDefinition>> = {
     breechOffset: { x: 0, y: 0.003, z: -0.04 },
     muzzleOffset: { x: 0, y: 0.003, z: -0.562 },
     ejectionOffset: { x: 0.025, y: 0.018, z: -0.07 },
-    foregripOffset: { x: 0, y: -0.012, z: -0.28 },
+    foregripOffset: { x: 0, y: 0.042, z: -0.28 },
     sightHeightM: 0.068,
     spread: {
       baseStandingRad: 0.00038,
