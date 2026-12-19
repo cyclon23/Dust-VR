@@ -8,6 +8,12 @@ const _quat = new THREE.Quaternion();
 const _prevHead = new THREE.Vector3();
 const _prevLeft = new THREE.Vector3();
 const _prevRight = new THREE.Vector3();
+// Standard Quest 3 Oculus Touch Plus firearm grip pitch offset (-27.5 deg)
+// so rifles/pistols point naturally along the wrist/forearm axis without bending the wrist down.
+const _gripPitchOffset = new THREE.Quaternion().setFromAxisAngle(
+  new THREE.Vector3(1, 0, 0),
+  -0.48
+);
 
 export interface WebXRSourceSnapshot {
   session: XRSession | null;
@@ -146,10 +152,15 @@ export class WebXRAdapter implements InputAdapter {
           handOut.pose.position.x = t.position.x;
           handOut.pose.position.y = t.position.y;
           handOut.pose.position.z = t.position.z;
-          handOut.pose.quaternion.x = t.orientation.x;
-          handOut.pose.quaternion.y = t.orientation.y;
-          handOut.pose.quaternion.z = t.orientation.z;
-          handOut.pose.quaternion.w = t.orientation.w;
+          // Apply Quest 3 natural firearm pitch alignment on gripSpace
+          _quat.set(t.orientation.x, t.orientation.y, t.orientation.z, t.orientation.w);
+          if (space === source.gripSpace) {
+            _quat.multiply(_gripPitchOffset);
+          }
+          handOut.pose.quaternion.x = _quat.x;
+          handOut.pose.quaternion.y = _quat.y;
+          handOut.pose.quaternion.z = _quat.z;
+          handOut.pose.quaternion.w = _quat.w;
           handOut.tracked = true;
 
           prevVec.set(t.position.x, t.position.y, t.position.z);
@@ -192,10 +203,11 @@ export class WebXRAdapter implements InputAdapter {
         this.prevSecondaryLeft = handOut.secondaryBtn;
       } else {
         out.turnAxis = Math.abs(axisX) > 0.15 ? axisX : 0;
-        // Right stick click -> optional fallback crouch; A button -> optional jump / interact
+        // Right stick click -> optional fallback crouch; A button -> jump (cleanly separated from interact)
         out.crouchBtn = handOut.thumbstickClick;
         out.jumpBtn = handOut.primaryBtn && !this.prevPrimaryRight;
-        out.interactBtn = handOut.trigger > 0.5 || handOut.primaryBtn;
+        // Trigger or Grip near C4 handles plant/defuse without accidentally jumping
+        out.interactBtn = handOut.trigger > 0.5 || handOut.grip > 0.65;
 
         // B button (edge) -> MVP reload
         if (handOut.secondaryBtn && !this.prevSecondaryRight) {

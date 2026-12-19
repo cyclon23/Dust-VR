@@ -25,6 +25,8 @@ import { AudioBridge } from '@audio/AudioBridge';
 
 const xrStore = createXRStore({
   emulate: false,
+  controller: false,
+  hand: false,
 });
 
 interface RuntimeLoopProps {
