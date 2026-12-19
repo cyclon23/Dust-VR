@@ -75,6 +75,14 @@ export function AudioBridge() {
       spatialAudio.playRadioCallout(ev.text);
     });
 
+    const unsubDamaged = gameEvents.on('playerDamaged', () => {
+      spatialAudio.playPlayerDamaged();
+    });
+
+    const unsubDied = gameEvents.on('playerDied', () => {
+      spatialAudio.playPlayerDied();
+    });
+
     return () => {
       window.removeEventListener('pointerdown', unlock);
       window.removeEventListener('keydown', unlock);
@@ -88,6 +96,8 @@ export function AudioBridge() {
       unsubNoise();
       unsubTarget();
       unsubRadio();
+      unsubDamaged();
+      unsubDied();
     };
   }, []);
 

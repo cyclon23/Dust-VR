@@ -52,6 +52,28 @@ export function MatchController({ onRoundReset, onTriggerHaptics }: MatchControl
       );
     }
 
+    // Automatic respawn / next-round countdown (3.5s) when player dies so VR users never get stuck
+    if (!liveFrameState.playerAlive) {
+      if (liveFrameState.playerRespawnTimer <= 0) {
+        liveFrameState.playerRespawnTimer = 3.5;
+      } else {
+        liveFrameState.playerRespawnTimer = Math.max(0, liveFrameState.playerRespawnTimer - dt);
+        if (liveFrameState.playerRespawnTimer <= 0) {
+          const nextRound = matchRuntime.match.skipToNextRound();
+          matchRuntime.resetForNewRound(playerTeam);
+          liveFrameState.matchPhase = nextRound.snapshot.phase;
+          liveFrameState.phaseTimeRemaining = nextRound.snapshot.phaseTimeRemaining;
+          liveFrameState.roundNumber = nextRound.snapshot.roundNumber;
+          liveFrameState.lastBannerText = `Ronda ${nextRound.snapshot.roundNumber} — ¡De vuelta en acción!`;
+          liveFrameState.lastBannerTimer = 2.0;
+          onRoundReset();
+          return;
+        }
+      }
+    } else {
+      liveFrameState.playerRespawnTimer = 0;
+    }
+
     // Handle skip-round button (N on Desktop / Left stick click in VR)
     if (input.skipRoundBtn && !prevSkipRef.current) {
       const skipped = matchRuntime.match.skipToNextRound();

@@ -91,6 +91,7 @@ export const liveFrameState = {
   playerHp: 100,
   playerArmor: 100,
   playerAlive: true,
+  playerRespawnTimer: 0,
   playerTeam: 'T' as Team,
   bombState: 'Idle' as BombState,
   bombTimeRemaining: 40,

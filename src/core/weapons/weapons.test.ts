@@ -7,7 +7,10 @@ import {
   getTeamDefaultWeaponIds,
 } from './weaponCatalog';
 import {
+  SPRAY_RESET_DELAY_SEC,
+  applySprayAndSpreadToDirection,
   applySpreadToDirection,
+  computeSprayOffsetRad,
   computeWeaponSpreadRad,
   createTeamLoadout,
   createWeaponRuntimeState,
@@ -362,6 +365,203 @@ describe('weaponState', () => {
     );
     expect(ak.recoilPitchRad).toBeLessThan(initialPitch * 0.5);
     expect(ak.recoilKickbackM).toBeLessThan(initialKick * 0.5);
+  });
+
+  it('delivers CS2-accurate first 2 shots (< 0.0008 rad spread, 0 spray) when stationary across all firearms', () => {
+    const firearms = ['ak47', 'm4a4', 'glock', 'usp'] as const;
+    const out = createWeaponStepResult();
+    const shotDir = { x: 0, y: 0, z: -1 };
+
+    for (const wid of firearms) {
+      const state = createWeaponRuntimeState(wid);
+      const isSemi = WEAPON_CATALOG[wid].fireMode === 'semi';
+
+      // Shot 1 & Shot 2 standing still (horizontalSpeed < 0.35)
+      for (let shot = 0; shot < 2; shot++) {
+        if (shot > 0) {
+          // Advance past weapon fire cooldown (< 0.20s spray decay hold window) with trigger released
+          const waitSteps = isSemi ? 2 : 1;
+          for (let k = 0; k < waitSteps; k++) {
+            stepWeaponState(
+              state,
+              {
+                triggerValue: 0,
+                reloadPressed: false,
+                crouchRatio: 0,
+                horizontalSpeed: 0.2,
+                twoHandedActive: wid === 'ak47' || wid === 'm4a4',
+              },
+              0.095,
+              out
+            );
+          }
+        }
+
+        stepWeaponState(
+          state,
+          {
+            triggerValue: 1,
+            reloadPressed: false,
+            crouchRatio: 0,
+            horizontalSpeed: 0.2,
+            twoHandedActive: wid === 'ak47' || wid === 'm4a4',
+          },
+          0.016,
+          out
+        );
+
+        expect(out.fired).toBe(true);
+        expect(out.sprayShotIndex).toBe(shot);
+        expect(out.sprayPitchRad).toBe(0);
+        expect(out.sprayYawRad).toBe(0);
+        expect(out.effectiveSpreadRad).toBeLessThanOrEqual(0.0008);
+
+        // Even at worst-case spread radiusFrac = 1, angular deviation must be < 0.002 rad
+        applySprayAndSpreadToDirection(
+          { x: 0, y: 0, z: -1 },
+          out.sprayPitchRad,
+          out.sprayYawRad,
+          out.effectiveSpreadRad,
+          0.7,
+          1.0,
+          shotDir
+        );
+        const angleRad = Math.acos(Math.min(1, Math.max(-1, -shotDir.z)));
+        expect(angleRad).toBeLessThan(0.002);
+      }
+    }
+  });
+
+  it('follows deterministic CS2 spray climb (shots 3-8), right-then-left T-sweep (shots 9+), stance reduction, and ~0.32s reset', () => {
+    const ak = createWeaponRuntimeState('ak47');
+    const out = createWeaponStepResult();
+    const pitches: number[] = [];
+    const yaws: number[] = [];
+
+    // Fire 20 continuous full-auto rounds (one-handed standing to check raw pattern)
+    for (let i = 0; i < 20; i++) {
+      stepWeaponState(
+        ak,
+        {
+          triggerValue: 1,
+          reloadPressed: false,
+          crouchRatio: 0,
+          horizontalSpeed: 0,
+          twoHandedActive: false,
+          randomYawFactor: 0,
+        },
+        0.1,
+        out
+      );
+      expect(out.fired).toBe(true);
+      expect(out.sprayShotIndex).toBe(i);
+      pitches.push(out.sprayPitchRad);
+      yaws.push(out.sprayYawRad);
+    }
+
+    // Shots 1-2: strictly zero spray
+    expect(pitches[0]).toBe(0);
+    expect(pitches[1]).toBe(0);
+    expect(yaws[0]).toBe(0);
+    expect(yaws[1]).toBe(0);
+
+    // Shots 3-8 (indices 2..7): strictly increasing vertical climb up to ~0.052 rad
+    for (let i = 2; i <= 7; i++) {
+      expect(pitches[i]).toBeGreaterThan(pitches[i - 1]);
+    }
+    expect(pitches[7]).toBeGreaterThanOrEqual(0.048);
+    expect(pitches[7]).toBeLessThanOrEqual(0.058);
+
+    // Shots 9-14: horizontal sweep RIGHT (+yaw); shots 16-20: sweep LEFT (-yaw)
+    expect(Math.max(...yaws.slice(8, 14))).toBeGreaterThan(0.02);
+    expect(Math.min(...yaws.slice(15, 20))).toBeLessThan(-0.02);
+
+    // Stance reduction: crouching or two-handed reduces spray by 30%
+    const rawOffset = { pitchRad: 0, yawRad: 0 };
+    const crouchOffset = { pitchRad: 0, yawRad: 0 };
+    const twoHandOffset = { pitchRad: 0, yawRad: 0 };
+    computeSprayOffsetRad(
+      'ak47',
+      6,
+      { crouchRatio: 0, horizontalSpeed: 0, twoHandedActive: false },
+      rawOffset
+    );
+    computeSprayOffsetRad(
+      'ak47',
+      6,
+      { crouchRatio: 1, horizontalSpeed: 0, twoHandedActive: false },
+      crouchOffset
+    );
+    computeSprayOffsetRad(
+      'ak47',
+      6,
+      { crouchRatio: 0, horizontalSpeed: 0, twoHandedActive: true },
+      twoHandOffset
+    );
+    expect(crouchOffset.pitchRad).toBeCloseTo(rawOffset.pitchRad * 0.7, 5);
+    expect(twoHandOffset.pitchRad).toBeCloseTo(rawOffset.pitchRad * 0.7, 5);
+
+    // Pause > 0.32s without firing -> sprayShotIndex resets cleanly to 0 for next burst
+    for (let s = 0; s < 4; s++) {
+      stepWeaponState(
+        ak,
+        {
+          triggerValue: 0,
+          reloadPressed: false,
+          crouchRatio: 0,
+          horizontalSpeed: 0,
+          twoHandedActive: true,
+        },
+        SPRAY_RESET_DELAY_SEC / 3,
+        out
+      );
+    }
+    expect(ak.sprayShotIndex).toBe(0);
+
+    // Next shot after reset must be dead straight again
+    stepWeaponState(
+      ak,
+      {
+        triggerValue: 1,
+        reloadPressed: false,
+        crouchRatio: 0,
+        horizontalSpeed: 0,
+        twoHandedActive: true,
+      },
+      0.016,
+      out
+    );
+    expect(out.fired).toBe(true);
+    expect(out.sprayShotIndex).toBe(0);
+    expect(out.sprayPitchRad).toBe(0);
+    expect(out.sprayYawRad).toBe(0);
+    expect(out.effectiveSpreadRad).toBeLessThanOrEqual(0.0008);
+  });
+
+  it('penalizes running (> 1.2 m/s) while counter-strafing (< 0.35 m/s) and stealth (< 0.5 m/s) stay accurate', () => {
+    const ak = createWeaponRuntimeState('ak47');
+
+    const counterStrafed = computeWeaponSpreadRad(ak, {
+      crouchRatio: 0,
+      horizontalSpeed: 0.25,
+      twoHandedActive: true,
+    });
+    const stealthWalk = computeWeaponSpreadRad(ak, {
+      crouchRatio: 0,
+      horizontalSpeed: 0.45,
+      twoHandedActive: true,
+    });
+    const running = computeWeaponSpreadRad(ak, {
+      crouchRatio: 0,
+      horizontalSpeed: 3.8,
+      twoHandedActive: true,
+    });
+
+    expect(counterStrafed).toBeLessThanOrEqual(0.0008);
+    expect(stealthWalk).toBeLessThan(0.002);
+    expect(running).toBeGreaterThan(0.025);
+    expect(counterStrafed).toBeLessThan(stealthWalk);
+    expect(stealthWalk).toBeLessThan(running);
   });
 
   it('cancels reload when switching active slot and forbids C4 firing', () => {

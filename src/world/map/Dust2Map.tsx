@@ -152,6 +152,82 @@ function ModularDust2Map() {
     };
   }, []);
 
+  // Upgrade Dust 2 surfaces to real photogrammetry 1K CC0 PBR textures (Poly Haven)
+  useEffect(() => {
+    let cancelled = false;
+    const loader = new THREE.TextureLoader();
+    const loadedTextures: THREE.Texture[] = [];
+
+    const loadTex = (url: string, repeatX: number, repeatY: number, isColor: boolean) =>
+      new Promise<THREE.Texture>((resolve, reject) => {
+        loader.load(
+          url,
+          (tex) => {
+            if (cancelled) {
+              tex.dispose();
+              return;
+            }
+            tex.wrapS = THREE.RepeatWrapping;
+            tex.wrapT = THREE.RepeatWrapping;
+            tex.repeat.set(repeatX, repeatY);
+            tex.anisotropy = 4;
+            tex.colorSpace = isColor ? THREE.SRGBColorSpace : THREE.NoColorSpace;
+            tex.needsUpdate = true;
+            loadedTextures.push(tex);
+            resolve(tex);
+          },
+          undefined,
+          reject
+        );
+      });
+
+    const applySet = async (
+      key: Dust2MaterialKey,
+      prefix: string,
+      rx: number,
+      ry: number,
+      tintHex: string,
+      normalScale: number,
+      roughness: number
+    ) => {
+      try {
+        const [diff, nor, rough] = await Promise.all([
+          loadTex(`/textures/${prefix}_diff.jpg`, rx, ry, true),
+          loadTex(`/textures/${prefix}_nor.jpg`, rx, ry, false),
+          loadTex(`/textures/${prefix}_rough.jpg`, rx, ry, false),
+        ]);
+        if (cancelled) return;
+        const mat = materials[key];
+        mat.map = diff;
+        mat.normalMap = nor;
+        mat.normalScale.set(normalScale, normalScale);
+        mat.bumpMap = null;
+        mat.roughnessMap = rough;
+        mat.roughness = roughness;
+        mat.color.set(tintHex);
+        mat.needsUpdate = true;
+      } catch {
+        // Keep procedural PBR fallback if texture unavailable
+      }
+    };
+
+    void Promise.all([
+      applySet('sandstoneWall', 'wall', 2.4, 1.2, '#e6cfab', 1.2, 0.94),
+      applySet('sandstoneTrim', 'wall', 2.0, 0.6, '#cfb082', 1.25, 0.92),
+      applySet('sandFloor', 'sand', 6.0, 6.0, '#ebd8b4', 1.15, 0.96),
+      applySet('concrete', 'concrete', 3.5, 3.5, '#dcd6c8', 1.0, 0.9),
+      applySet('woodCrate', 'wood', 1.5, 1.5, '#d6b48a', 1.2, 0.88),
+      applySet('metalDoor', 'metal', 1.5, 1.5, '#8fa3b0', 1.25, 0.65),
+    ]);
+
+    return () => {
+      cancelled = true;
+      for (const tex of loadedTextures) {
+        tex.dispose();
+      }
+    };
+  }, [materials]);
+
   useEffect(() => {
     return () => {
       unitBox.dispose();

@@ -2,10 +2,10 @@ import { useEffect, useMemo } from 'react';
 import * as THREE from 'three';
 
 /**
- * 1-draw-call procedural CS2 Dust 2 desert sky dome (zero external textures, Quest 3 friendly):
- * - Deep sunlit desert azure zenith -> warm golden-sand horizon haze
- * - Mie scattering solar halo + crisp sun disc aligned with directional sun (38, 52, 26)
- * - Soft high-altitude desert cirrus/altocumulus clouds (2D FBM projected onto dome) with warm solar shading
+ * Silky-smooth 1-draw-call Dust 2 desert sky dome (48x32 sphere, zero low-poly facets):
+ * - Rich Mediterranean/desert midday zenith -> dusty warm horizon haze
+ * - Smooth sunlit high-altitude cirrus/cumulus clouds via soft 4-octave FBM
+ * - Natural solar Mie scattering halo + crisp sun disc aligned with directional sun light
  */
 export function DesertAtmosphere() {
   const skyMaterial = useMemo(() => {
@@ -14,38 +14,39 @@ export function DesertAtmosphere() {
       depthWrite: false,
       fog: false,
       uniforms: {
-        zenithColor: { value: new THREE.Color('#3f7fc4') },
-        midSkyColor: { value: new THREE.Color('#80b5df') },
-        horizonColor: { value: new THREE.Color('#e3cba4') },
-        bottomColor: { value: new THREE.Color('#b09062') },
-        sunDir: { value: new THREE.Vector3(38.0, 52.0, 26.0).normalize() },
+        zenithColor: { value: new THREE.Color('#2c6bb3') },
+        midSkyColor: { value: new THREE.Color('#6ca8de') },
+        horizonColor: { value: new THREE.Color('#e6cfa8') },
+        groundBounceColor: { value: new THREE.Color('#b6976c') },
+        sunDir: { value: new THREE.Vector3(38, 52, 26).normalize() },
       },
       vertexShader: `
-        varying vec3 vWorldPosition;
+        varying vec3 vDir;
         void main() {
-          vec4 worldPosition = modelMatrix * vec4(position, 1.0);
-          vWorldPosition = worldPosition.xyz;
-          gl_Position = projectionMatrix * viewMatrix * worldPosition;
+          vec4 worldPos = modelMatrix * vec4(position, 1.0);
+          vDir = normalize(worldPos.xyz);
+          gl_Position = projectionMatrix * viewMatrix * worldPos;
         }
       `,
       fragmentShader: `
         uniform vec3 zenithColor;
         uniform vec3 midSkyColor;
         uniform vec3 horizonColor;
-        uniform vec3 bottomColor;
+        uniform vec3 groundBounceColor;
         uniform vec3 sunDir;
-        varying vec3 vWorldPosition;
+        varying vec3 vDir;
 
         float hash21(vec2 p) {
-          p = fract(p * vec2(127.1, 311.7));
-          p += dot(p, p + 34.5);
+          p = fract(p * vec2(123.34, 456.21));
+          p += dot(p, p + 45.32);
           return fract(p.x * p.y);
         }
 
         float valueNoise(vec2 p) {
           vec2 i = floor(p);
           vec2 f = fract(p);
-          vec2 u = f * f * (3.0 - 2.0 * f);
+          // Quintic smoothstep eliminates grid/facet artifacts completely
+          vec2 u = f * f * f * (f * (f * 6.0 - 15.0) + 10.0);
           float a = hash21(i);
           float b = hash21(i + vec2(1.0, 0.0));
           float c = hash21(i + vec2(0.0, 1.0));
@@ -53,90 +54,59 @@ export function DesertAtmosphere() {
           return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
         }
 
-        // 4-octave rotated FBM for organic high desert clouds (lightweight for Quest 3)
         float fbm(vec2 p) {
-          float val = 0.0;
-          float amp = 0.52;
           mat2 rot = mat2(0.80, -0.60, 0.60, 0.80);
+          float v = 0.0;
+          float amp = 0.5;
           for (int i = 0; i < 4; i++) {
-            val += amp * valueNoise(p);
-            p = rot * p * 2.04 + vec2(17.3, 9.2);
+            v += amp * valueNoise(p);
+            p = rot * p * 2.04 + vec2(17.1, 31.7);
             amp *= 0.5;
           }
-          return val;
+          return v;
         }
 
         void main() {
-          vec3 dir = normalize(vWorldPosition);
+          vec3 dir = normalize(vDir);
           float h = dir.y;
-          float sunDot = max(dot(dir, sunDir), 0.0);
 
-          // 1. Multi-stop Dust 2 sky gradient (horizon golden sand -> pale cerulean -> midday zenith)
-          vec3 col;
+          vec3 sky;
           if (h >= 0.0) {
-            float midT = smoothstep(0.0, 0.34, h);
-            float topT = pow(clamp(h, 0.0, 1.0), 0.68);
-            col = mix(horizonColor, midSkyColor, midT);
-            col = mix(col, zenithColor, topT * 0.88);
+            float t1 = smoothstep(0.0, 0.28, h);
+            float t2 = smoothstep(0.22, 0.88, h);
+            sky = mix(horizonColor, midSkyColor, t1);
+            sky = mix(sky, zenithColor, t2);
           } else {
-            col = mix(horizonColor, bottomColor, pow(clamp(-h, 0.0, 1.0), 0.55));
+            sky = mix(horizonColor, groundBounceColor, smoothstep(0.0, 0.35, -h));
           }
 
-          // 2. Golden desert atmospheric horizon haze (stronger toward sun azimuth)
-          float horizonBand = exp(-abs(h) * 8.5);
-          vec3 warmHaze = mix(horizonColor, vec3(0.97, 0.86, 0.66), 0.35 + 0.45 * pow(sunDot, 2.0));
-          col = mix(col, warmHaze, horizonBand * 0.58);
+          // Solar Mie scattering halo + crisp sun disc
+          float sunDot = max(dot(dir, sunDir), 0.0);
+          float mieHalo = pow(sunDot, 7.0) * 0.26 + pow(sunDot, 42.0) * 0.42;
+          float sunDisc = smoothstep(0.9985, 0.9996, sunDot);
+          sky += vec3(1.0, 0.90, 0.72) * mieHalo;
+          sky += vec3(1.0, 0.97, 0.88) * sunDisc * 1.3;
 
-          // 3. Mie scattering solar halo + crisp warm midday sun disc
-          float mieWide = pow(sunDot, 6.0) * 0.24;
-          float mieTight = pow(sunDot, 36.0) * 0.38;
-          float sunCorona = pow(sunDot, 240.0) * 0.72;
-          float sunDisc = smoothstep(0.9983, 0.99935, sunDot);
+          // Silky high-altitude desert clouds (fade out cleanly near horizon)
+          if (h > 0.03) {
+            vec2 cloudUv = dir.xz / (h + 0.22) * 1.15 + vec2(1.4, -0.7);
+            float n = fbm(cloudUv);
+            float detail = fbm(cloudUv * 2.3 + vec2(4.2, 2.8));
+            float cloudDensity = smoothstep(0.50, 0.82, n * 0.75 + detail * 0.25);
+            float horizonFade = smoothstep(0.03, 0.22, h);
+            cloudDensity *= horizonFade * 0.72;
 
-          col += vec3(1.0, 0.88, 0.68) * mieWide;
-          col += vec3(1.0, 0.93, 0.78) * mieTight;
-          col += vec3(1.0, 0.97, 0.89) * sunCorona;
-          col = mix(col, vec3(1.35, 1.28, 1.12), sunDisc);
-
-          // 4. Soft high-altitude desert clouds projected onto sky dome (early-out below horizon)
-          if (h > 0.015) {
-            vec2 skyUv = dir.xz / (h + 0.18) * 0.52;
-            // Subtle wind stretch & domain warp
-            vec2 warp = vec2(
-              fbm(skyUv * 0.85 + vec2(3.1, 1.4)),
-              fbm(skyUv * 0.85 + vec2(8.7, 5.2))
-            );
-            vec2 cloudUv = skyUv * vec2(1.15, 0.82) + (warp - 0.5) * 0.65;
-            float density = fbm(cloudUv + vec2(2.4, -1.7));
-
-            // Sculpt soft wispy desert clouds (leaving open blue sky overhead)
-            float cloudMask = smoothstep(0.49, 0.82, density);
-            float horizonFade = smoothstep(0.015, 0.22, h);
-            float alpha = cloudMask * horizonFade * 0.72;
-
-            if (alpha > 0.002) {
-              // Directional self-shading toward sun for warm sunlit volume
-              vec2 sunStep = normalize(sunDir.xz + vec2(0.0001)) * 0.14;
-              float sunSample = fbm(cloudUv + vec2(2.4, -1.7) + sunStep);
-              float lit = clamp(0.55 + (density - sunSample) * 2.4, 0.0, 1.0);
-
-              vec3 cloudShadow = mix(vec3(0.76, 0.72, 0.68), horizonColor * 0.92, 0.35);
-              vec3 cloudLit = vec3(1.0, 0.96, 0.88);
-              vec3 cloudCol = mix(cloudShadow, cloudLit, lit);
-
-              // Warm golden silver-lining glow near sun direction
-              float silverLining = pow(sunDot, 5.0) * (1.0 - cloudMask * 0.55) * 0.34;
-              cloudCol += vec3(1.0, 0.91, 0.73) * silverLining;
-
-              // Gently tint lower clouds toward golden horizon haze
-              cloudCol = mix(horizonColor * 1.03, cloudCol, smoothstep(0.02, 0.32, h));
-
-              // Let the bright solar disc shine cleanly through thin wisps
-              col = mix(col, cloudCol, alpha * (1.0 - sunDisc * 0.75));
-            }
+            vec3 cloudLit = mix(vec3(0.95, 0.94, 0.91), vec3(1.0, 0.95, 0.84), pow(sunDot, 3.0));
+            vec3 cloudShade = vec3(0.76, 0.80, 0.86);
+            vec3 cloudCol = mix(cloudShade, cloudLit, smoothstep(0.45, 0.78, n));
+            sky = mix(sky, cloudCol, cloudDensity);
           }
 
-          gl_FragColor = vec4(col, 1.0);
+          // Subtle warm desert haze band right at the horizon
+          float haze = exp(-abs(h) * 11.0) * 0.35;
+          sky = mix(sky, horizonColor, haze);
+
+          gl_FragColor = vec4(sky, 1.0);
         }
       `,
     });
@@ -150,8 +120,8 @@ export function DesertAtmosphere() {
 
   return (
     <group name="desert-atmosphere">
-      <mesh material={skyMaterial} scale={[195, 195, 195]}>
-        <sphereGeometry args={[1, 24, 16]} />
+      <mesh material={skyMaterial} scale={[195, 195, 195]} frustumCulled={false}>
+        <sphereGeometry args={[1, 48, 32]} />
       </mesh>
     </group>
   );

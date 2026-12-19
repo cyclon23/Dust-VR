@@ -7,12 +7,26 @@ import {
 export const TRIGGER_ENGAGE_THRESHOLD = 0.65;
 export const TRIGGER_RELEASE_THRESHOLD = 0.35;
 export const REFERENCE_RUN_SPEED_MPS = 4.6;
+/** CS2-style stationary / counter-strafe threshold (m/s) for laser-accurate 2-shot bursts */
+export const STATIONARY_SPEED_THRESHOLD_MPS = 0.35;
+/** Stealth walk threshold (m/s) with near-instant accuracy retention */
+export const STEALTH_SPEED_THRESHOLD_MPS = 0.55;
+/** Running speed threshold (m/s) above which CS2 movement inaccuracy ramps strongly */
+export const RUN_PENALTY_START_SPEED_MPS = 1.2;
+/** Time without firing (s) before continuous spray index finishes resetting to 0 */
+export const SPRAY_RESET_DELAY_SEC = 0.32;
+/** Hold window (s) before spray index starts smoothly decaying back toward 0 */
+const SPRAY_DECAY_HOLD_SEC = 0.22;
 
 export interface WeaponRuntimeState {
   weaponId: WeaponId;
   ammoInMag: number;
   ammoReserve: number;
   shotCount: number;
+  /** Continuous spray shot index (0 = first bullet, 1 = second bullet, 2+ = spray pattern). Smoothly resets to 0 after ~0.32s without firing. */
+  sprayShotIndex: number;
+  /** Elapsed time since the previous shot fired (seconds) */
+  timeSinceLastShotSec: number;
   cooldownSec: number;
   isReloading: boolean;
   reloadTimerSec: number;
@@ -56,8 +70,24 @@ export interface WeaponStepResult {
   isTracer: boolean;
   isLowAmmo: boolean;
   ejectCasing: boolean;
+  /** Legacy alias equal to `effectiveSpreadRad` */
   spreadRad: number;
+  /** Effective random cone spread half-angle (radians) for this shot */
+  effectiveSpreadRad: number;
+  /** Deterministic CS2 vertical spray offset (+up, radians) for this shot */
+  sprayPitchRad: number;
+  /** Deterministic CS2 horizontal spray offset (+right / -left, radians) for this shot */
+  sprayYawRad: number;
+  /** 0-based shot index in the current burst/spray for the shot that just fired */
+  sprayShotIndex: number;
   noiseRadiusM: number;
+}
+
+export type WeaponStepOutput = WeaponStepResult;
+
+export interface SprayOffsetOut {
+  pitchRad: number;
+  yawRad: number;
 }
 
 function clamp(v: number, min: number, max: number): number {
@@ -71,6 +101,8 @@ export function createWeaponRuntimeState(weaponId: WeaponId): WeaponRuntimeState
     ammoInMag: def.magSize,
     ammoReserve: def.reserveAmmo,
     shotCount: 0,
+    sprayShotIndex: 0,
+    timeSinceLastShotSec: SPRAY_RESET_DELAY_SEC,
     cooldownSec: 0,
     isReloading: false,
     reloadTimerSec: 0,
@@ -109,6 +141,10 @@ export function createWeaponStepResult(): WeaponStepResult {
     isLowAmmo: false,
     ejectCasing: false,
     spreadRad: 0,
+    effectiveSpreadRad: 0,
+    sprayPitchRad: 0,
+    sprayYawRad: 0,
+    sprayShotIndex: 0,
     noiseRadiusM: 0,
   };
 }
@@ -127,10 +163,51 @@ export function isWeaponLowAmmo(state: WeaponRuntimeState): boolean {
 }
 
 /**
- * Computes instantaneous weapon spread cone half-angle (radians) based on stance:
- * - Lowest when crouched & stationary with two-handed virtual stock
- * - Higher when running or one-handing a rifle
- * - Increases with accumulated spray bloom
+ * Computes deterministic CS2-style angular spray offset (pitch +up, yaw +right/-left)
+ * for a given continuous shot index (0-based):
+ * - Shots 1-2 (index 0..1): strictly 0 (dead straight tap/burst accuracy)
+ * - Shots 3-8: controlled progressive vertical climb
+ * - Shots 9+: iconic horizontal "7 / T" sweep (right then left)
+ * - Reduced by 30% when crouched or stabilized two-handed
+ */
+export function computeSprayOffsetRad(
+  weaponId: WeaponId,
+  sprayShotIndex: number,
+  stance: WeaponStanceInput,
+  out: SprayOffsetOut
+): SprayOffsetOut {
+  const def = getWeaponDefinition(weaponId);
+  const pattern = def.spray.pattern;
+  const idx = Math.max(0, Math.floor(sprayShotIndex));
+
+  if (def.fireMode === 'melee' || def.fireMode === 'none' || idx < 2 || pattern.length === 0) {
+    out.pitchRad = 0;
+    out.yawRad = 0;
+    return out;
+  }
+
+  const point = pattern[Math.min(idx, pattern.length - 1)];
+  const crouchT = clamp(stance.crouchRatio, 0, 1);
+
+  // 30% spray reduction when crouched OR stabilized two-handed (extra 15% when doing both)
+  let stanceScale = 1.0;
+  if (stance.twoHandedActive) {
+    stanceScale = 0.7 * (1 - 0.15 * crouchT);
+  } else {
+    stanceScale = 1 - 0.3 * crouchT;
+  }
+
+  out.pitchRad = point[0] * stanceScale;
+  out.yawRad = point[1] * stanceScale;
+  return out;
+}
+
+/**
+ * Computes instantaneous CS2-style weapon spread cone half-angle (radians):
+ * - Stationary / counter-strafed (horizontalSpeed < 0.35 m/s) shots 1-2: <= 0.0008 rad (< 2.5 cm @ 30 m)
+ * - Stealth walk (< 0.55 m/s): retains near-instant tap accuracy
+ * - Running (> 1.2 m/s): strong CS2 movement inaccuracy that resets immediately on counter-strafe
+ * - Spray bloom only accumulates from shot 3+ so 2-shot bursts stay razor-tight
  */
 export function computeWeaponSpreadRad(
   state: WeaponRuntimeState,
@@ -145,18 +222,110 @@ export function computeWeaponSpreadRad(
 
   let spread = sp.baseStandingRad * crouchScale;
 
-  // Movement inaccuracy (reduced somewhat when crouched)
-  const speedRatio = clamp(stance.horizontalSpeed / REFERENCE_RUN_SPEED_MPS, 0, 1.35);
-  const moveCrouchAtten = 1 - 0.35 * crouchT;
-  spread += speedRatio * sp.moveMaxBonusRad * moveCrouchAtten;
-
-  // One-handed penalty for rifles/pistols
+  // One-handed penalty on base precision (still <= 0.0008 rad when stationary)
   if (!stance.twoHandedActive) {
     spread *= sp.oneHandedMultiplier;
   }
 
-  spread += state.bloomRad;
+  // CS2 movement inaccuracy curve with instant counter-strafe recovery
+  const speed = Math.max(0, stance.horizontalSpeed);
+  if (speed >= STATIONARY_SPEED_THRESHOLD_MPS) {
+    const moveCrouchAtten = 1 - 0.45 * crouchT;
+    let moveBonus = 0;
+
+    if (speed <= STEALTH_SPEED_THRESHOLD_MPS) {
+      // Stealth walk / near-stopped: tiny ramp up to 0.0012 rad
+      const t =
+        (speed - STATIONARY_SPEED_THRESHOLD_MPS) /
+        (STEALTH_SPEED_THRESHOLD_MPS - STATIONARY_SPEED_THRESHOLD_MPS);
+      moveBonus = t * 0.0012;
+    } else if (speed <= RUN_PENALTY_START_SPEED_MPS) {
+      // Slow walk: modest ramp up to 15% of full run penalty
+      const t =
+        (speed - STEALTH_SPEED_THRESHOLD_MPS) /
+        (RUN_PENALTY_START_SPEED_MPS - STEALTH_SPEED_THRESHOLD_MPS);
+      moveBonus = 0.0012 + t * (sp.moveMaxBonusRad * 0.15 - 0.0012);
+    } else {
+      // Running (> 1.2 m/s): steep CS2 run inaccuracy penalty
+      const runSpan = Math.max(0.1, REFERENCE_RUN_SPEED_MPS - RUN_PENALTY_START_SPEED_MPS);
+      const t = clamp((speed - RUN_PENALTY_START_SPEED_MPS) / runSpan, 0, 1.35);
+      moveBonus = sp.moveMaxBonusRad * (0.15 + 0.85 * t);
+    }
+
+    spread += moveBonus * moveCrouchAtten;
+  }
+
+  // Spray bloom applies only from bullet 3 onward (sprayShotIndex >= 2)
+  if (Math.floor(state.sprayShotIndex) >= 2) {
+    spread += state.bloomRad;
+  }
+
   return Math.max(0, spread);
+}
+
+/**
+ * Applies deterministic CS2 spray angular offset (+pitch up, +yaw right) AND random cone spread
+ * around a unit `aimDir` with zero heap allocations.
+ * `angleRad` in [0, 2*PI), `radiusFrac` in [0, 1].
+ */
+export function applySprayAndSpreadToDirection(
+  aimDir: Vec3,
+  sprayPitchRad: number,
+  sprayYawRad: number,
+  spreadRad: number,
+  angleRad: number,
+  radiusFrac: number,
+  out: Vec3
+): Vec3 {
+  const len = Math.hypot(aimDir.x, aimDir.y, aimDir.z);
+  const dx = len > 1e-8 ? aimDir.x / len : 0;
+  const dy = len > 1e-8 ? aimDir.y / len : 0;
+  const dz = len > 1e-8 ? aimDir.z / len : -1;
+
+  const hasSpray = Math.abs(sprayPitchRad) > 1e-6 || Math.abs(sprayYawRad) > 1e-6;
+  const hasSpread = spreadRad > 1e-6 && radiusFrac > 1e-6;
+  if (!hasSpray && !hasSpread) {
+    out.x = dx;
+    out.y = dy;
+    out.z = dz;
+    return out;
+  }
+
+  // Construct right-handed orthonormal basis (right, up) perpendicular to aimDir
+  const refUpX = Math.abs(dy) < 0.95 ? 0 : 1;
+  const refUpY = Math.abs(dy) < 0.95 ? 1 : 0;
+  const refUpZ = 0;
+
+  // right = normalize(cross(dir, refUp)) -> (+1, 0, 0) when dir = (0, 0, -1)
+  let rxAxis = dy * refUpZ - dz * refUpY;
+  let ryAxis = dz * refUpX - dx * refUpZ;
+  let rzAxis = dx * refUpY - dy * refUpX;
+  const rAxisLen = Math.hypot(rxAxis, ryAxis, rzAxis) || 1;
+  rxAxis /= rAxisLen;
+  ryAxis /= rAxisLen;
+  rzAxis /= rAxisLen;
+
+  // up = cross(right, dir) -> (0, +1, 0) when dir = (0, 0, -1)
+  const uxAxis = ryAxis * dz - rzAxis * dy;
+  const uyAxis = rzAxis * dx - rxAxis * dz;
+  const uzAxis = rxAxis * dy - ryAxis * dx;
+
+  const spreadDefl = hasSpread ? Math.tan(spreadRad * clamp(radiusFrac, 0, 1)) : 0;
+  const rightOffset =
+    (Math.abs(sprayYawRad) > 1e-6 ? Math.tan(sprayYawRad) : 0) + Math.cos(angleRad) * spreadDefl;
+  const upOffset =
+    (Math.abs(sprayPitchRad) > 1e-6 ? Math.tan(sprayPitchRad) : 0) +
+    Math.sin(angleRad) * spreadDefl;
+
+  const ox = dx + rxAxis * rightOffset + uxAxis * upOffset;
+  const oy = dy + ryAxis * rightOffset + uyAxis * upOffset;
+  const oz = dz + rzAxis * rightOffset + uzAxis * upOffset;
+  const oLen = Math.hypot(ox, oy, oz) || 1;
+
+  out.x = ox / oLen;
+  out.y = oy / oLen;
+  out.z = oz / oLen;
+  return out;
 }
 
 /**
@@ -170,50 +339,7 @@ export function applySpreadToDirection(
   radiusFrac: number,
   out: Vec3
 ): Vec3 {
-  const len = Math.hypot(aimDir.x, aimDir.y, aimDir.z);
-  const dx = len > 1e-8 ? aimDir.x / len : 0;
-  const dy = len > 1e-8 ? aimDir.y / len : 0;
-  const dz = len > 1e-8 ? aimDir.z / len : -1;
-
-  if (spreadRad <= 1e-6 || radiusFrac <= 1e-6) {
-    out.x = dx;
-    out.y = dy;
-    out.z = dz;
-    return out;
-  }
-
-  // Construct orthonormal tangent basis (u, v) perpendicular to aimDir
-  const upX = Math.abs(dy) < 0.95 ? 0 : 1;
-  const upY = Math.abs(dy) < 0.95 ? 1 : 0;
-  const upZ = 0;
-
-  // u = normalize(cross(up, dir))
-  let ux = upY * dz - upZ * dy;
-  let uy = upZ * dx - upX * dz;
-  let uz = upX * dy - upY * dx;
-  const uLen = Math.hypot(ux, uy, uz) || 1;
-  ux /= uLen;
-  uy /= uLen;
-  uz /= uLen;
-
-  // v = cross(dir, u)
-  const vx = dy * uz - dz * uy;
-  const vy = dz * ux - dx * uz;
-  const vz = dx * uy - dy * ux;
-
-  const deflection = Math.tan(spreadRad * clamp(radiusFrac, 0, 1));
-  const cosA = Math.cos(angleRad) * deflection;
-  const sinA = Math.sin(angleRad) * deflection;
-
-  const rx = dx + ux * cosA + vx * sinA;
-  const ry = dy + uy * cosA + vy * sinA;
-  const rz = dz + uz * cosA + vz * sinA;
-  const rLen = Math.hypot(rx, ry, rz) || 1;
-
-  out.x = rx / rLen;
-  out.y = ry / rLen;
-  out.z = rz / rLen;
-  return out;
+  return applySprayAndSpreadToDirection(aimDir, 0, 0, spreadRad, angleRad, radiusFrac, out);
 }
 
 export function startWeaponReload(state: WeaponRuntimeState): {
@@ -252,16 +378,25 @@ export function switchActiveSlot(loadout: WeaponLoadoutState, targetSlot: Holste
     currentWeapon.recoilPitchRad = 0;
     currentWeapon.recoilYawRad = 0;
     currentWeapon.recoilKickbackM = 0;
+    currentWeapon.sprayShotIndex = 0;
+    currentWeapon.timeSinceLastShotSec = SPRAY_RESET_DELAY_SEC;
+    currentWeapon.bloomRad = 0;
   }
 
   loadout.activeSlot = targetSlot;
   nextWeapon.triggerReleased = false; // Require fresh pull after draw
+  nextWeapon.sprayShotIndex = 0;
+  nextWeapon.timeSinceLastShotSec = SPRAY_RESET_DELAY_SEC;
+  nextWeapon.bloomRad = 0;
   return true;
 }
 
+const _sprayOffsetScratch: SprayOffsetOut = { pitchRad: 0, yawRad: 0 };
+
 /**
  * Pure per-frame weapon state machine step (zero heap allocations).
- * Handles cadence, MVP reload timer, dry-fire, low-ammo flag, every-3rd-shot tracer,
+ * Handles cadence, CS2 deterministic spray pattern + 2-shot burst precision,
+ * MVP reload timer, dry-fire, low-ammo flag, every-3rd-shot tracer,
  * posture-dependent spread, and exponentially decaying visual-only weapon recoil.
  */
 export function stepWeaponState(
@@ -283,12 +418,33 @@ export function stepWeaponState(
   out.isLowAmmo = isWeaponLowAmmo(state);
   out.ejectCasing = false;
   out.spreadRad = 0;
+  out.effectiveSpreadRad = 0;
+  out.sprayPitchRad = 0;
+  out.sprayYawRad = 0;
+  out.sprayShotIndex = Math.floor(state.sprayShotIndex);
   out.noiseRadiusM = 0;
 
-  // 1. Decay fire cooldown & spray bloom
+  // 1. Decay fire cooldown, spray bloom, and smooth CS2 spray reset (~0.32s without firing)
   if (state.cooldownSec > 0) {
     state.cooldownSec = Math.max(0, state.cooldownSec - safeDt);
   }
+  state.timeSinceLastShotSec += safeDt;
+
+  const sprayResetSec = def.spray.resetTimeSec || SPRAY_RESET_DELAY_SEC;
+  if (state.sprayShotIndex > 0) {
+    if (state.timeSinceLastShotSec >= sprayResetSec) {
+      state.sprayShotIndex = 0;
+      state.bloomRad = 0;
+    } else if (state.timeSinceLastShotSec > SPRAY_DECAY_HOLD_SEC) {
+      const remaining = Math.max(safeDt, sprayResetSec - state.timeSinceLastShotSec);
+      const frac = clamp(safeDt / remaining, 0, 1);
+      state.sprayShotIndex = Math.max(0, state.sprayShotIndex * (1 - frac));
+      if (state.sprayShotIndex < 0.05) {
+        state.sprayShotIndex = 0;
+      }
+    }
+  }
+
   if (state.bloomRad > 0 && def.spread.bloomDecayPerSec > 0) {
     state.bloomRad = Math.max(0, state.bloomRad - def.spread.bloomDecayPerSec * safeDt);
   }
@@ -312,6 +468,9 @@ export function stepWeaponState(
       state.ammoReserve -= loaded;
       state.isReloading = false;
       state.reloadTimerSec = 0;
+      state.sprayShotIndex = 0;
+      state.timeSinceLastShotSec = sprayResetSec;
+      state.bloomRad = 0;
       out.reloadFinished = true;
       out.isLowAmmo = isWeaponLowAmmo(state);
     }
@@ -370,19 +529,26 @@ export function stepWeaponState(
     return out;
   }
 
-  // Compute spread BEFORE adding this shot's bloom so first tap is accurate
-  const spreadRad = computeWeaponSpreadRad(state, input);
+  // Compute deterministic CS2 spray offset & spread BEFORE advancing spray index / bloom
+  // so shots 1 and 2 (index 0..1) fire dead straight when stationary
+  const shotSprayIdx = Math.floor(state.sprayShotIndex);
+  computeSprayOffsetRad(state.weaponId, shotSprayIdx, input, _sprayOffsetScratch);
+  const effectiveSpreadRad = computeWeaponSpreadRad(state, input);
 
   // Consume ammo & advance fire counters
   state.ammoInMag -= 1;
   state.shotCount += 1;
+  state.sprayShotIndex = shotSprayIdx + 1;
+  state.timeSinceLastShotSec = 0;
   state.cooldownSec = def.rpm > 0 ? 60 / def.rpm : 0.1;
   if (def.fireMode === 'semi') {
     state.triggerReleased = false;
   }
 
-  // Accumulate spray bloom
-  state.bloomRad = Math.min(def.spread.maxBloomRad, state.bloomRad + def.spread.perShotBloomRad);
+  // Accumulate spray bloom starting after the 2nd bullet (so bullets 1 & 2 stay razor-accurate)
+  if (shotSprayIdx >= 1) {
+    state.bloomRad = Math.min(def.spread.maxBloomRad, state.bloomRad + def.spread.perShotBloomRad);
+  }
 
   // Visual recoil on weapon/hand ONLY (attenuated by two-handed virtual stock & crouch)
   const crouchT = clamp(input.crouchRatio, 0, 1);
@@ -399,8 +565,8 @@ export function stepWeaponState(
   );
   state.recoilYawRad = clamp(
     state.recoilYawRad + yawSign * def.recoil.yawJitterRad * totalRecoilScale,
-    -0.08,
-    0.08
+    -0.06,
+    0.06
   );
   state.recoilKickbackM = Math.min(
     def.recoil.maxKickbackM,
@@ -411,7 +577,11 @@ export function stepWeaponState(
   out.isTracer = def.tracerInterval > 0 && state.shotCount % def.tracerInterval === 0;
   out.isLowAmmo = isWeaponLowAmmo(state);
   out.ejectCasing = def.ejectsCasing;
-  out.spreadRad = spreadRad;
+  out.spreadRad = effectiveSpreadRad;
+  out.effectiveSpreadRad = effectiveSpreadRad;
+  out.sprayPitchRad = _sprayOffsetScratch.pitchRad;
+  out.sprayYawRad = _sprayOffsetScratch.yawRad;
+  out.sprayShotIndex = shotSprayIdx;
   out.noiseRadiusM = def.noiseRadiusM;
 
   return out;

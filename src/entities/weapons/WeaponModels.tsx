@@ -13,7 +13,12 @@ useGLTF.preload('/models/glock.glb');
 useGLTF.preload('/models/usp.glb');
 useGLTF.preload('/models/glove_right.glb');
 
-function UspGlbModel({ frontTritium }: { frontTritium: THREE.MeshStandardMaterial }) {
+interface GlbSightMaterials {
+  rearTritium: THREE.MeshStandardMaterial;
+  frontTritium: THREE.MeshStandardMaterial;
+}
+
+function UspGlbModel({ rearTritium, frontTritium }: GlbSightMaterials) {
   const gltf = useGLTF('/models/usp.glb');
   const cloned = useMemo(() => {
     const copy = gltf.scene.clone(true);
@@ -34,25 +39,32 @@ function UspGlbModel({ frontTritium }: { frontTritium: THREE.MeshStandardMateria
   return (
     <group name="model-usp">
       {/*
-        USP-S | Kill Confirmed StatTrak GLB (Hunyuan3D-2.1, raw X span = 1.984, suppressor at -X).
-        Rotated Y = -PI/2 so suppressor points -Z and StatTrak faces left (-X),
-        scaled to 0.37m real suppressed length, grip at (0, -0.04, 0).
+        USP-S | Kill Confirmed StatTrak GLB (raw X span = 1.984, suppressor at -X).
+        Rotated Y = -PI/2 so suppressor points -Z, centered X (-0.003), leveled so
+        suppressor-height rear sight (z = +0.030) and front sight (z = -0.137) sit strictly at y = 0.068.
       */}
       <primitive
         object={cloned}
         scale={0.186}
-        position={[0, -0.01, -0.13]}
+        position={[-0.003, -0.009, -0.13]}
         rotation={[0, -Math.PI / 2, 0]}
       />
-      {/* Crisp suppressor-height green front tritium dot */}
-      <mesh position={[0, 0.068, -0.175]} material={frontTritium}>
+      {/* 2-dot rear cyan tritium micro-dots flanking the rear notch at exact y = 0.068 */}
+      <mesh position={[-0.0055, 0.068, 0.03]} material={rearTritium}>
+        <boxGeometry args={[0.0018, 0.0022, 0.0018]} />
+      </mesh>
+      <mesh position={[0.0055, 0.068, 0.03]} material={rearTritium}>
+        <boxGeometry args={[0.0018, 0.0022, 0.0018]} />
+      </mesh>
+      {/* Crisp suppressor-height green front tritium dot on the real front sight (z = -0.137, y = 0.068) */}
+      <mesh position={[0, 0.068, -0.137]} material={frontTritium}>
         <boxGeometry args={[0.0024, 0.0032, 0.0024]} />
       </mesh>
     </group>
   );
 }
 
-function GlockGlbModel({ frontTritium }: { frontTritium: THREE.MeshStandardMaterial }) {
+function GlockGlbModel({ rearTritium, frontTritium }: GlbSightMaterials) {
   const gltf = useGLTF('/models/glock.glb');
   const cloned = useMemo(() => {
     const copy = gltf.scene.clone(true);
@@ -73,24 +85,32 @@ function GlockGlbModel({ frontTritium }: { frontTritium: THREE.MeshStandardMater
   return (
     <group name="model-glock">
       {/*
-        Glock-18 | Fade (Full Fade FN) GLB (raw Z span = 0.999, rotated Y=PI so muzzle points -Z).
-        Scaled to 0.215m real length, grip at (0, -0.04, 0), slide & iron sights at y = 0.068.
+        Glock-18 | Fade (Full Fade FN) GLB (raw Z span = 0.999, rotated Y = PI so muzzle points -Z).
+        Scaled to 0.215m real length, leveled so rear sight (z = +0.006) & front sight (z = -0.165)
+        align strictly parallel to -Z at x = 0, y = 0.068.
       */}
       <primitive
         object={cloned}
         scale={0.215}
-        position={[0, -0.008, -0.068]}
+        position={[0, -0.0065, -0.068]}
         rotation={[0, Math.PI, 0]}
       />
-      {/* Crisp tritium green front sight dot */}
-      <mesh position={[0, 0.068, -0.168]} material={frontTritium}>
+      {/* 2-dot rear cyan tritium micro-dots flanking the rear notch at exact y = 0.068 */}
+      <mesh position={[-0.0055, 0.068, 0.006]} material={rearTritium}>
+        <boxGeometry args={[0.0018, 0.0022, 0.0018]} />
+      </mesh>
+      <mesh position={[0.0055, 0.068, 0.006]} material={rearTritium}>
+        <boxGeometry args={[0.0018, 0.0022, 0.0018]} />
+      </mesh>
+      {/* Crisp tritium green front sight dot at exact x = 0, y = 0.068 */}
+      <mesh position={[0, 0.068, -0.165]} material={frontTritium}>
         <boxGeometry args={[0.0024, 0.0032, 0.0024]} />
       </mesh>
     </group>
   );
 }
 
-function M4a4GlbModel({ frontTritium }: { frontTritium: THREE.MeshStandardMaterial }) {
+function M4a4GlbModel({ rearTritium, frontTritium }: GlbSightMaterials) {
   const gltf = useGLTF('/models/m4a4.glb');
   const cloned = useMemo(() => {
     const copy = gltf.scene.clone(true);
@@ -111,25 +131,32 @@ function M4a4GlbModel({ frontTritium }: { frontTritium: THREE.MeshStandardMateri
   return (
     <group name="model-m4a4">
       {/*
-        M4A4 | Howl StatTrak GLB (raw Z span = 1.001, rotated Y=PI so muzzle + A-frame sight point -Z
-        and collapsible stock + Howl wolf artwork face the player).
-        Scaled to real 0.84m M4 carbine length, grip at (0,0,0), iron sight line at y = 0.068.
+        M4A4 | Howl StatTrak GLB (raw Z span = 1.001, rotated Y = PI so muzzle + A-frame sight point -Z).
+        Pitched +0.035 rad (+2.0 deg) and centered X (+0.002) so carry-handle rear sight (z = -0.055)
+        and A-frame front sight (z = -0.478) are strictly coplanar and parallel to -Z at y = 0.068.
       */}
       <primitive
         object={cloned}
         scale={0.84}
-        position={[0, -0.052, -0.14]}
-        rotation={[0, Math.PI, 0]}
+        position={[0.002, -0.08, -0.14]}
+        rotation={[0.035, Math.PI, 0]}
       />
-      {/* Crisp tritium green front sight dot for VR & Desktop Bodycam ADS */}
-      <mesh position={[0, 0.068, -0.465]} material={frontTritium}>
+      {/* 2-dot rear cyan tritium micro-dots on rear sight shoulders at exact y = 0.068 */}
+      <mesh position={[-0.007, 0.068, -0.055]} material={rearTritium}>
+        <boxGeometry args={[0.002, 0.0024, 0.002]} />
+      </mesh>
+      <mesh position={[0.007, 0.068, -0.055]} material={rearTritium}>
+        <boxGeometry args={[0.002, 0.0024, 0.002]} />
+      </mesh>
+      {/* Crisp tritium green front sight dot centered on the A-frame front post at y = 0.068 */}
+      <mesh position={[0, 0.068, -0.478]} material={frontTritium}>
         <boxGeometry args={[0.0028, 0.0038, 0.0028]} />
       </mesh>
     </group>
   );
 }
 
-function Ak47GlbModel({ frontTritium }: { frontTritium: THREE.MeshStandardMaterial }) {
+function Ak47GlbModel({ rearTritium, frontTritium }: GlbSightMaterials) {
   const gltf = useGLTF('/models/ak47.glb');
   const cloned = useMemo(() => {
     const copy = gltf.scene.clone(true);
@@ -150,19 +177,26 @@ function Ak47GlbModel({ frontTritium }: { frontTritium: THREE.MeshStandardMateri
   return (
     <group name="model-ak47">
       {/*
-        AK-47 #661 Blue Gem StatTrak GLB (raw Z span = 1.001, rotated Y=PI so muzzle points -Z
-        and wooden buttstock + blue top dust cover face the player).
-        Scaled to real 0.88m length, pitched -0.09 rad to level barrel along -Z,
-        and positioned so dominant hand grip sits at (0,0,0) and iron sight line aligns at y = 0.068.
+        AK-47 #661 Blue Gem StatTrak GLB (raw Z span = 1.001, rotated Y = PI so muzzle points -Z).
+        Raw mesh is already horizontally level (rear sight & front sight within 0.6mm at rotX = 0);
+        centered X (+0.012) and leveled at y = -0.060 so rear tangent sight (z = -0.195) and
+        front hooded post (z = -0.540) align 100% parallel to -Z at x = 0, y = 0.068.
       */}
       <primitive
         object={cloned}
         scale={0.88}
-        position={[0, -0.048, -0.13]}
-        rotation={[-0.09, Math.PI, 0]}
+        position={[0.012, -0.06, -0.13]}
+        rotation={[0, Math.PI, 0]}
       />
-      {/* Crisp tritium green front sight dot seated inside the hooded front sight */}
-      <mesh position={[-0.012, 0.043, -0.512]} material={frontTritium}>
+      {/* 2-dot rear cyan tritium micro-dots flanking the AK tangent notch at exact y = 0.068 */}
+      <mesh position={[-0.007, 0.068, -0.195]} material={rearTritium}>
+        <boxGeometry args={[0.002, 0.0024, 0.002]} />
+      </mesh>
+      <mesh position={[0.007, 0.068, -0.195]} material={rearTritium}>
+        <boxGeometry args={[0.002, 0.0024, 0.002]} />
+      </mesh>
+      {/* Crisp tritium green front sight dot centered inside the hooded front sight at x = 0, y = 0.068 */}
+      <mesh position={[0, 0.068, -0.54]} material={frontTritium}>
         <boxGeometry args={[0.0028, 0.0038, 0.0028]} />
       </mesh>
     </group>
@@ -322,7 +356,7 @@ export function WeaponModel({ weaponId, materials: m }: WeaponModelProps) {
             </group>
           }
         >
-          <Ak47GlbModel frontTritium={m.frontTritium} />
+          <Ak47GlbModel rearTritium={m.rearTritium} frontTritium={m.frontTritium} />
         </Suspense>
       );
 
@@ -337,7 +371,7 @@ export function WeaponModel({ weaponId, materials: m }: WeaponModelProps) {
             </group>
           }
         >
-          <M4a4GlbModel frontTritium={m.frontTritium} />
+          <M4a4GlbModel rearTritium={m.rearTritium} frontTritium={m.frontTritium} />
         </Suspense>
       );
 
@@ -352,7 +386,7 @@ export function WeaponModel({ weaponId, materials: m }: WeaponModelProps) {
             </group>
           }
         >
-          <GlockGlbModel frontTritium={m.frontTritium} />
+          <GlockGlbModel rearTritium={m.rearTritium} frontTritium={m.frontTritium} />
         </Suspense>
       );
 
@@ -367,7 +401,7 @@ export function WeaponModel({ weaponId, materials: m }: WeaponModelProps) {
             </group>
           }
         >
-          <UspGlbModel frontTritium={m.frontTritium} />
+          <UspGlbModel rearTritium={m.rearTritium} frontTritium={m.frontTritium} />
         </Suspense>
       );
 
@@ -440,21 +474,21 @@ export interface WeaponHandSockets {
 export const WEAPON_HAND_SOCKETS: Record<WeaponId, WeaponHandSockets> = {
   ak47: {
     dominant: {
-      position: [0.002, -0.052, 0.032],
+      position: [0.006, -0.072, 0.032],
       rotation: [0.26, 0.02, 0.04],
     },
     support: {
-      position: [0.004, -0.018, -0.255],
+      position: [0.006, -0.018, -0.255],
       rotation: [0.12, -0.16, 1.42],
     },
   },
   m4a4: {
     dominant: {
-      position: [0.008, -0.056, 0.024],
+      position: [0.008, -0.084, 0.024],
       rotation: [0.26, 0.02, 0.04],
     },
     support: {
-      position: [0.006, -0.020, -0.265],
+      position: [0.006, -0.042, -0.265],
       rotation: [0.12, -0.16, 1.42],
     },
   },

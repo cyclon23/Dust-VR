@@ -10,7 +10,7 @@ import type {
 export type FireMode = 'auto' | 'semi' | 'melee' | 'none';
 
 export interface WeaponSpreadProfile {
-  /** Base standing still spread (radians) */
+  /** Base standing still spread (radians) — CS2 first-bullet & 2-tap precision */
   baseStandingRad: number;
   /** Multiplier applied at full crouch (crouchRatio = 1) */
   crouchMultiplier: number;
@@ -18,12 +18,22 @@ export interface WeaponSpreadProfile {
   moveMaxBonusRad: number;
   /** Multiplier applied when firing one-handed without virtual stock */
   oneHandedMultiplier: number;
-  /** Bloom added per consecutive shot (radians) */
+  /** Bloom added per consecutive shot from shot 3+ (radians) */
   perShotBloomRad: number;
   /** Maximum accumulated spray bloom (radians) */
   maxBloomRad: number;
   /** Linear bloom recovery per second (radians/sec) */
   bloomDecayPerSec: number;
+}
+
+/** Deterministic [pitchRad (+up), yawRad (+right / -left)] offset per spray shot index */
+export type SprayPatternPoint = readonly [pitchRad: number, yawRad: number];
+
+export interface WeaponSprayProfile {
+  /** Seconds without firing before sprayShotIndex smoothly finishes resetting to 0 */
+  resetTimeSec: number;
+  /** Ordered per-shot deterministic spray offsets (shots 0 & 1 are [0, 0] for CS2 2-shot accuracy) */
+  pattern: readonly SprayPatternPoint[];
 }
 
 export interface WeaponRecoilProfile {
@@ -82,6 +92,7 @@ export interface WeaponDefinition {
   /** Iron sight line height above grip origin (aligned with Desktop ADS offset) */
   sightHeightM: number;
   spread: WeaponSpreadProfile;
+  spray: WeaponSprayProfile;
   recoil: WeaponRecoilProfile;
   noiseRadiusM: number;
   tracerInterval: number;
@@ -89,6 +100,106 @@ export interface WeaponDefinition {
   ejectsCasing: boolean;
   haptics: WeaponHapticsProfile;
 }
+
+const AK47_SPRAY_PATTERN: readonly SprayPatternPoint[] = [
+  // Shots 1-2: dead straight tap/burst accuracy
+  [0.0, 0.0],
+  [0.0, 0.0],
+  // Shots 3-8: controlled progressive vertical climb (~0.008-0.009 rad/shot up to ~0.052 rad)
+  [0.008, 0.0],
+  [0.017, 0.001],
+  [0.026, -0.001],
+  [0.035, 0.002],
+  [0.044, 0.004],
+  [0.052, 0.006],
+  // Shots 9-15: CS2 AK-47 "7 / T" top bar — sweep right first
+  [0.055, 0.013],
+  [0.056, 0.021],
+  [0.056, 0.028],
+  [0.055, 0.032],
+  [0.055, 0.024],
+  [0.055, 0.014],
+  [0.055, 0.002],
+  // Shots 16-22: sweep across to the left
+  [0.056, -0.01],
+  [0.056, -0.02],
+  [0.057, -0.029],
+  [0.056, -0.033],
+  [0.055, -0.026],
+  [0.055, -0.016],
+  [0.054, -0.005],
+  // Shots 23-30: return right then finish left
+  [0.054, 0.008],
+  [0.055, 0.018],
+  [0.056, 0.025],
+  [0.056, 0.02],
+  [0.055, 0.01],
+  [0.055, -0.002],
+  [0.054, -0.012],
+  [0.054, -0.018],
+];
+
+const M4A4_SPRAY_PATTERN: readonly SprayPatternPoint[] = [
+  // Shots 1-2: dead straight tap/burst accuracy
+  [0.0, 0.0],
+  [0.0, 0.0],
+  // Shots 3-8: tighter progressive vertical climb
+  [0.007, 0.0],
+  [0.014, 0.0],
+  [0.022, 0.001],
+  [0.03, -0.001],
+  [0.038, 0.002],
+  [0.045, 0.004],
+  // Shots 9-15: controlled sweep right
+  [0.048, 0.01],
+  [0.049, 0.016],
+  [0.049, 0.022],
+  [0.048, 0.024],
+  [0.048, 0.018],
+  [0.048, 0.01],
+  [0.048, 0.001],
+  // Shots 16-22: controlled sweep left
+  [0.049, -0.008],
+  [0.049, -0.016],
+  [0.05, -0.022],
+  [0.049, -0.025],
+  [0.048, -0.019],
+  [0.048, -0.011],
+  [0.047, -0.003],
+  // Shots 23-30: settle back right then center
+  [0.047, 0.006],
+  [0.048, 0.014],
+  [0.049, 0.019],
+  [0.049, 0.014],
+  [0.048, 0.007],
+  [0.048, -0.002],
+  [0.047, -0.009],
+  [0.047, -0.013],
+];
+
+const GLOCK_SPRAY_PATTERN: readonly SprayPatternPoint[] = [
+  [0.0, 0.0],
+  [0.0, 0.0],
+  [0.006, 0.0],
+  [0.012, 0.002],
+  [0.018, -0.002],
+  [0.024, 0.003],
+  [0.029, -0.003],
+  [0.032, 0.004],
+];
+
+const USP_SPRAY_PATTERN: readonly SprayPatternPoint[] = [
+  [0.0, 0.0],
+  [0.0, 0.0],
+  [0.005, 0.0],
+  [0.01, 0.001],
+  [0.015, -0.001],
+  [0.02, 0.002],
+  [0.024, -0.002],
+  [0.026, 0.002],
+];
+
+const EMPTY_SPRAY_PATTERN: readonly SprayPatternPoint[] = [[0.0, 0.0]];
 
 export const WEAPON_CATALOG: Readonly<Record<WeaponId, WeaponDefinition>> = {
   ak47: {
@@ -109,29 +220,33 @@ export const WEAPON_CATALOG: Readonly<Record<WeaponId, WeaponDefinition>> = {
     armorPenetration: 0.775,
     rangeM: 120,
     silenced: false,
-    barrelLengthM: 0.56,
-    breechOffset: { x: 0, y: 0.044, z: -0.04 },
-    muzzleOffset: { x: 0, y: 0.044, z: -0.60 },
-    ejectionOffset: { x: 0.025, y: 0.045, z: -0.07 },
-    foregripOffset: { x: 0, y: 0.015, z: -0.30 },
+    barrelLengthM: 0.535,
+    breechOffset: { x: 0, y: 0.016, z: -0.04 },
+    muzzleOffset: { x: 0, y: 0.016, z: -0.575 },
+    ejectionOffset: { x: 0.025, y: 0.028, z: -0.07 },
+    foregripOffset: { x: 0, y: 0.01, z: -0.28 },
     sightHeightM: 0.068,
     spread: {
-      baseStandingRad: 0.0055,
-      crouchMultiplier: 0.45,
-      moveMaxBonusRad: 0.055,
-      oneHandedMultiplier: 1.75,
-      perShotBloomRad: 0.0085,
-      maxBloomRad: 0.068,
-      bloomDecayPerSec: 0.14,
+      baseStandingRad: 0.00045,
+      crouchMultiplier: 0.5,
+      moveMaxBonusRad: 0.048,
+      oneHandedMultiplier: 1.65,
+      perShotBloomRad: 0.0024,
+      maxBloomRad: 0.022,
+      bloomDecayPerSec: 0.12,
+    },
+    spray: {
+      resetTimeSec: 0.32,
+      pattern: AK47_SPRAY_PATTERN,
     },
     recoil: {
-      pitchRad: 0.052,
-      yawJitterRad: 0.016,
-      kickbackM: 0.026,
-      maxPitchRad: 0.24,
-      maxKickbackM: 0.055,
-      recoveryRate: 14,
-      twoHandedScale: 0.62,
+      pitchRad: 0.028,
+      yawJitterRad: 0.006,
+      kickbackM: 0.022,
+      maxPitchRad: 0.11,
+      maxKickbackM: 0.048,
+      recoveryRate: 16,
+      twoHandedScale: 0.65,
       crouchScale: 0.78,
     },
     noiseRadiusM: 48,
@@ -163,29 +278,33 @@ export const WEAPON_CATALOG: Readonly<Record<WeaponId, WeaponDefinition>> = {
     armorPenetration: 0.7,
     rangeM: 120,
     silenced: false,
-    barrelLengthM: 0.54,
-    breechOffset: { x: 0, y: 0.044, z: -0.04 },
-    muzzleOffset: { x: 0, y: 0.044, z: -0.58 },
-    ejectionOffset: { x: 0.025, y: 0.045, z: -0.07 },
-    foregripOffset: { x: 0, y: 0.015, z: -0.28 },
+    barrelLengthM: 0.522,
+    breechOffset: { x: 0, y: 0.003, z: -0.04 },
+    muzzleOffset: { x: 0, y: 0.003, z: -0.562 },
+    ejectionOffset: { x: 0.025, y: 0.018, z: -0.07 },
+    foregripOffset: { x: 0, y: -0.012, z: -0.28 },
     sightHeightM: 0.068,
     spread: {
-      baseStandingRad: 0.0045,
-      crouchMultiplier: 0.45,
-      moveMaxBonusRad: 0.048,
-      oneHandedMultiplier: 1.65,
-      perShotBloomRad: 0.007,
-      maxBloomRad: 0.056,
-      bloomDecayPerSec: 0.16,
+      baseStandingRad: 0.00038,
+      crouchMultiplier: 0.5,
+      moveMaxBonusRad: 0.042,
+      oneHandedMultiplier: 1.6,
+      perShotBloomRad: 0.002,
+      maxBloomRad: 0.018,
+      bloomDecayPerSec: 0.14,
+    },
+    spray: {
+      resetTimeSec: 0.32,
+      pattern: M4A4_SPRAY_PATTERN,
     },
     recoil: {
-      pitchRad: 0.04,
-      yawJitterRad: 0.012,
-      kickbackM: 0.021,
-      maxPitchRad: 0.2,
-      maxKickbackM: 0.048,
-      recoveryRate: 16,
-      twoHandedScale: 0.6,
+      pitchRad: 0.022,
+      yawJitterRad: 0.005,
+      kickbackM: 0.018,
+      maxPitchRad: 0.09,
+      maxKickbackM: 0.042,
+      recoveryRate: 18,
+      twoHandedScale: 0.62,
       crouchScale: 0.78,
     },
     noiseRadiusM: 44,
@@ -217,27 +336,31 @@ export const WEAPON_CATALOG: Readonly<Record<WeaponId, WeaponDefinition>> = {
     armorPenetration: 0.47,
     rangeM: 80,
     silenced: false,
-    barrelLengthM: 0.2,
+    barrelLengthM: 0.158,
     breechOffset: { x: 0, y: 0.044, z: -0.02 },
-    muzzleOffset: { x: 0, y: 0.044, z: -0.22 },
+    muzzleOffset: { x: 0, y: 0.044, z: -0.178 },
     ejectionOffset: { x: 0.018, y: 0.048, z: -0.04 },
     foregripOffset: null,
     sightHeightM: 0.068,
     spread: {
-      baseStandingRad: 0.0075,
+      baseStandingRad: 0.00055,
       crouchMultiplier: 0.55,
-      moveMaxBonusRad: 0.032,
-      oneHandedMultiplier: 1.2,
-      perShotBloomRad: 0.01,
-      maxBloomRad: 0.052,
-      bloomDecayPerSec: 0.18,
+      moveMaxBonusRad: 0.022,
+      oneHandedMultiplier: 1.35,
+      perShotBloomRad: 0.0028,
+      maxBloomRad: 0.02,
+      bloomDecayPerSec: 0.16,
+    },
+    spray: {
+      resetTimeSec: 0.32,
+      pattern: GLOCK_SPRAY_PATTERN,
     },
     recoil: {
-      pitchRad: 0.045,
-      yawJitterRad: 0.01,
-      kickbackM: 0.015,
-      maxPitchRad: 0.18,
-      maxKickbackM: 0.035,
+      pitchRad: 0.03,
+      yawJitterRad: 0.005,
+      kickbackM: 0.014,
+      maxPitchRad: 0.11,
+      maxKickbackM: 0.032,
       recoveryRate: 18,
       twoHandedScale: 0.75,
       crouchScale: 0.85,
@@ -271,27 +394,31 @@ export const WEAPON_CATALOG: Readonly<Record<WeaponId, WeaponDefinition>> = {
     armorPenetration: 0.505,
     rangeM: 85,
     silenced: true,
-    barrelLengthM: 0.3,
-    breechOffset: { x: 0, y: 0.044, z: -0.02 },
-    muzzleOffset: { x: 0, y: 0.044, z: -0.32 },
+    barrelLengthM: 0.298,
+    breechOffset: { x: 0, y: 0.046, z: -0.02 },
+    muzzleOffset: { x: 0, y: 0.046, z: -0.318 },
     ejectionOffset: { x: 0.018, y: 0.048, z: -0.04 },
     foregripOffset: null,
     sightHeightM: 0.068,
     spread: {
-      baseStandingRad: 0.0045,
+      baseStandingRad: 0.0004,
       crouchMultiplier: 0.5,
-      moveMaxBonusRad: 0.028,
-      oneHandedMultiplier: 1.15,
-      perShotBloomRad: 0.0085,
-      maxBloomRad: 0.045,
-      bloomDecayPerSec: 0.2,
+      moveMaxBonusRad: 0.018,
+      oneHandedMultiplier: 1.3,
+      perShotBloomRad: 0.0022,
+      maxBloomRad: 0.016,
+      bloomDecayPerSec: 0.18,
+    },
+    spray: {
+      resetTimeSec: 0.32,
+      pattern: USP_SPRAY_PATTERN,
     },
     recoil: {
-      pitchRad: 0.038,
-      yawJitterRad: 0.008,
-      kickbackM: 0.013,
-      maxPitchRad: 0.16,
-      maxKickbackM: 0.03,
+      pitchRad: 0.024,
+      yawJitterRad: 0.004,
+      kickbackM: 0.012,
+      maxPitchRad: 0.09,
+      maxKickbackM: 0.028,
       recoveryRate: 20,
       twoHandedScale: 0.75,
       crouchScale: 0.85,
@@ -339,6 +466,10 @@ export const WEAPON_CATALOG: Readonly<Record<WeaponId, WeaponDefinition>> = {
       perShotBloomRad: 0,
       maxBloomRad: 0,
       bloomDecayPerSec: 1,
+    },
+    spray: {
+      resetTimeSec: 0.32,
+      pattern: EMPTY_SPRAY_PATTERN,
     },
     recoil: {
       pitchRad: -0.38,
@@ -393,6 +524,10 @@ export const WEAPON_CATALOG: Readonly<Record<WeaponId, WeaponDefinition>> = {
       perShotBloomRad: 0,
       maxBloomRad: 0,
       bloomDecayPerSec: 1,
+    },
+    spray: {
+      resetTimeSec: 0.32,
+      pattern: EMPTY_SPRAY_PATTERN,
     },
     recoil: {
       pitchRad: 0,

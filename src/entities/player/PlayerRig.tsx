@@ -75,6 +75,8 @@ export function PlayerRig({ onSpawnLookYaw, respawnSignal = 0 }: PlayerRigProps)
   const colliderRef = useRef<RapierCollider>(null);
   const xrOriginRef = useRef<THREE.Group>(null);
   const vrFadeMeshRef = useRef<THREE.Mesh>(null);
+  const vrDeathBannerRef = useRef<THREE.Mesh>(null);
+  const deathCanvasAccumRef = useRef(0);
 
   const controllerRef = useRef<KinematicCharacterController | null>(null);
   const locomotionStateRef = useRef(createLocomotionState(0));
@@ -91,8 +93,8 @@ export function PlayerRig({ onSpawnLookYaw, respawnSignal = 0 }: PlayerRigProps)
     z: initialSpawn.position.z,
   });
 
-  const { fadeGeometry, fadeMaterial } = useMemo(() => {
-    const fGeo = new THREE.SphereGeometry(0.11, 12, 8);
+  const { fadeGeometry, fadeMaterial, deathCanvas, deathCtx, deathTexture } = useMemo(() => {
+    const fGeo = new THREE.SphereGeometry(0.14, 16, 12);
     const fMat = new THREE.MeshBasicMaterial({
       color: '#000000',
       side: THREE.BackSide,
@@ -101,9 +103,18 @@ export function PlayerRig({ onSpawnLookYaw, respawnSignal = 0 }: PlayerRigProps)
       depthTest: false,
       depthWrite: false,
     });
+    const c = document.createElement('canvas');
+    c.width = 512;
+    c.height = 160;
+    const ctx = c.getContext('2d')!;
+    const tex = new THREE.CanvasTexture(c);
+    tex.colorSpace = THREE.SRGBColorSpace;
     return {
       fadeGeometry: fGeo,
       fadeMaterial: fMat,
+      deathCanvas: c,
+      deathCtx: ctx,
+      deathTexture: tex,
     };
   }, []);
 
@@ -111,8 +122,9 @@ export function PlayerRig({ onSpawnLookYaw, respawnSignal = 0 }: PlayerRigProps)
     return () => {
       fadeGeometry.dispose();
       fadeMaterial.dispose();
+      deathTexture.dispose();
     };
-  }, [fadeGeometry, fadeMaterial]);
+  }, [fadeGeometry, fadeMaterial, deathTexture]);
 
   // Create and configure Rapier KinematicCharacterController
   useEffect(() => {
@@ -208,6 +220,61 @@ export function PlayerRig({ onSpawnLookYaw, respawnSignal = 0 }: PlayerRigProps)
       if (!isPresenting) {
         locoState.rigYaw = 0;
       }
+    }
+
+    // Update VR 3D Death Banner & crimson death tint BEFORE early freeze return
+    const deathBanner = vrDeathBannerRef.current;
+    if (!liveFrameState.playerAlive) {
+      if (isPresenting && vrFadeMeshRef.current) {
+        vrFadeMeshRef.current.visible = true;
+        vrFadeMeshRef.current.position.set(
+          liveFrameState.playerHeadWorldPos.x,
+          liveFrameState.playerHeadWorldPos.y,
+          liveFrameState.playerHeadWorldPos.z
+        );
+        fadeMaterial.color.set('#380505');
+        fadeMaterial.opacity = 0.52;
+      }
+      if (deathBanner) {
+        deathBanner.visible = isPresenting;
+        if (isPresenting) {
+          _handQuat.set(
+            liveFrameState.playerHeadWorldQuat.x,
+            liveFrameState.playerHeadWorldQuat.y,
+            liveFrameState.playerHeadWorldQuat.z,
+            liveFrameState.playerHeadWorldQuat.w
+          );
+          _handPos.set(0, -0.02, -0.9).applyQuaternion(_handQuat);
+          deathBanner.position.set(
+            liveFrameState.playerHeadWorldPos.x + _handPos.x,
+            liveFrameState.playerHeadWorldPos.y + _handPos.y,
+            liveFrameState.playerHeadWorldPos.z + _handPos.z
+          );
+          deathBanner.quaternion.copy(_handQuat);
+
+          deathCanvasAccumRef.current += clampedDt;
+          if (deathCanvasAccumRef.current >= 0.1) {
+            deathCanvasAccumRef.current = 0;
+            deathCtx.fillStyle = 'rgba(18, 8, 10, 0.92)';
+            deathCtx.fillRect(0, 0, deathCanvas.width, deathCanvas.height);
+            deathCtx.strokeStyle = '#ef4444';
+            deathCtx.lineWidth = 6;
+            deathCtx.strokeRect(3, 3, deathCanvas.width - 6, deathCanvas.height - 6);
+            deathCtx.fillStyle = '#f87171';
+            deathCtx.font = 'bold 44px monospace';
+            deathCtx.textAlign = 'center';
+            deathCtx.fillText('ELIMINADO', 256, 68);
+            deathCtx.fillStyle = '#fef2f2';
+            deathCtx.font = 'bold 26px monospace';
+            const sec = Math.max(0.1, liveFrameState.playerRespawnTimer).toFixed(1);
+            deathCtx.fillText(`Reapareciendo en ${sec}s...`, 256, 122);
+            deathTexture.needsUpdate = true;
+          }
+        }
+      }
+    } else if (deathBanner) {
+      deathBanner.visible = false;
+      deathCanvasAccumRef.current = 1;
     }
 
     // Pause motion while paused or eliminated
@@ -346,18 +413,19 @@ export function PlayerRig({ onSpawnLookYaw, respawnSignal = 0 }: PlayerRigProps)
         origin.rotation.set(0, locoState.rigYaw, 0);
       }
 
-      // VR in-headset wall-fade sphere (DesktopOverlay is hidden in VR)
+      // VR in-headset anti-wallhack fade sphere ONLY on genuine wall penetration (never on walking!)
       const fadeMesh = vrFadeMeshRef.current;
       if (fadeMesh) {
-        const fadeAlpha = Math.min(0.95, Math.max(_wallResult.wallFade, _locomotionStep.vignetteIntensity * 0.35));
-        if (fadeAlpha > 0.015) {
+        const wallAlpha = _wallResult.wallFade > 0.28 ? Math.min(0.92, (_wallResult.wallFade - 0.28) * 1.4) : 0;
+        if (wallAlpha > 0.02) {
           fadeMesh.visible = true;
           fadeMesh.position.set(
             _headWorld.x + _wallResult.pushback.x,
             _headWorld.y,
             _headWorld.z + _wallResult.pushback.z
           );
-          fadeMaterial.opacity = fadeAlpha;
+          fadeMaterial.color.set('#000000');
+          fadeMaterial.opacity = wallAlpha;
         } else {
           fadeMesh.visible = false;
         }
@@ -498,7 +566,7 @@ export function PlayerRig({ onSpawnLookYaw, respawnSignal = 0 }: PlayerRigProps)
         />
       </RigidBody>
 
-      {/* VR in-headset anti-wallhack fade sphere (0 draw calls when hidden) */}
+      {/* VR in-headset anti-wallhack / death fade sphere (0 draw calls when hidden) */}
       <mesh
         ref={vrFadeMeshRef}
         geometry={fadeGeometry}
@@ -508,6 +576,24 @@ export function PlayerRig({ onSpawnLookYaw, respawnSignal = 0 }: PlayerRigProps)
         frustumCulled={false}
         name="vr-wallhack-fade"
       />
+
+      {/* VR 3D diegetic death countdown banner (visible inside Quest 3 when eliminated) */}
+      <mesh
+        ref={vrDeathBannerRef}
+        visible={false}
+        renderOrder={1000}
+        frustumCulled={false}
+        name="vr-death-banner"
+      >
+        <planeGeometry args={[0.64, 0.2]} />
+        <meshBasicMaterial
+          map={deathTexture}
+          transparent
+          depthTest={false}
+          depthWrite={false}
+          toneMapped={false}
+        />
+      </mesh>
     </>
   );
 }

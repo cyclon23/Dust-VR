@@ -10,7 +10,7 @@ import {
   getWeaponDefinition,
 } from '@core/weapons/weaponCatalog';
 import {
-  applySpreadToDirection,
+  applySprayAndSpreadToDirection,
   createTeamLoadout,
   createWeaponStepResult,
   getActiveWeaponState,
@@ -106,6 +106,7 @@ interface ImpactMarkInstance {
 // ============================================================================
 const _domQuat = new THREE.Quaternion();
 const _supQuat = new THREE.Quaternion();
+const _aimQuat = new THREE.Quaternion();
 const _weaponQuat = new THREE.Quaternion();
 const _recoilQuat = new THREE.Quaternion();
 const _reloadQuat = new THREE.Quaternion();
@@ -120,7 +121,6 @@ const _tmpVecC = new THREE.Vector3();
 const _tmpScale = new THREE.Vector3();
 const _tmpMatrix = new THREE.Matrix4();
 const _upAxis = new THREE.Vector3(0, 1, 0);
-const _negZAxis = new THREE.Vector3(0, 0, -1);
 const _posZAxis = new THREE.Vector3(0, 0, 1);
 const _zeroMatrix = new THREE.Matrix4().makeScale(0, 0, 0);
 
@@ -147,8 +147,11 @@ const _supPos = { x: 0, y: 0, z: 0 };
 const _foregripWorld = { x: 0, y: 0, z: 0 };
 const _breechWorld = { x: 0, y: 0, z: 0 };
 const _muzzleWorld = { x: 0, y: 0, z: 0 };
+const _visualMuzzleWorld = { x: 0, y: 0, z: 0 };
 const _ejectionWorld = { x: 0, y: 0, z: 0 };
 const _aimDir = { x: 0, y: 0, z: -1 };
+const _localNegZ = { x: 0, y: 0, z: -1 };
+const _localShotDir = { x: 0, y: 0, z: -1 };
 const _spreadDir = { x: 0, y: 0, z: -1 };
 
 const HOLSTER_SLOT_ROTATIONS: Record<HolsterSlot, [number, number, number]> = {
@@ -686,7 +689,8 @@ export function WeaponSystem({ onTriggerHaptics, resetSignal = 0 }: WeaponSystem
       _stockResult.shoulderBlend = 0;
     }
 
-    // Build weapon base orientation (preserve dominant roll when two-handing in VR)
+    // Build clean true aim orientation `_aimQuat` (preserves dominant roll when two-handing in VR)
+    // Visual sway, recoil kick, and reload tilt are applied ONLY to `_weaponQuat`, NEVER to `_aimQuat`
     if (twoHandedActive && input.mode === 'vr') {
       _tmpVecA.set(_stockResult.aimDir.x, _stockResult.aimDir.y, _stockResult.aimDir.z).normalize();
       _tmpVecB.set(0, 1, 0).applyQuaternion(_domQuat);
@@ -702,10 +706,11 @@ export function WeaponSystem({ onTriggerHaptics, resetSignal = 0 }: WeaponSystem
       _tmpVecB.crossVectors(_tmpVecC, _tmpVecA).normalize();
       // Basis columns: X = right (_tmpVecC), Y = up (_tmpVecB), Z = -aimDir
       _tmpMatrix.makeBasis(_tmpVecC, _tmpVecB, _tmpVecA.negate());
-      _weaponQuat.setFromRotationMatrix(_tmpMatrix);
+      _aimQuat.setFromRotationMatrix(_tmpMatrix);
     } else {
-      _weaponQuat.copy(_domQuat);
+      _aimQuat.copy(_domQuat);
     }
+    _weaponQuat.copy(_aimQuat);
 
     // 5. Step pure weapon state machine (cadence, reload, dry-fire, visual recoil)
     if (activeState && activeDef && !frozen) {
@@ -853,26 +858,41 @@ export function WeaponSystem({ onTriggerHaptics, resetSignal = 0 }: WeaponSystem
         activeRoot.quaternion.copy(_weaponQuat);
       }
 
-      // Compute world breech, muzzle, ejection & aim direction for ballistics & laser
-      _tmpVecA.set(activeDef.breechOffset.x, activeDef.breechOffset.y, activeDef.breechOffset.z).applyQuaternion(_weaponQuat);
-      _breechWorld.x = weaponPosX + _tmpVecA.x;
-      _breechWorld.y = weaponPosY + _tmpVecA.y;
-      _breechWorld.z = weaponPosZ + _tmpVecA.z;
+      // Compute TRUE un-recoiled breech, muzzle & aim direction for ballistics and tactical laser
+      // (strictly from `_stockResult.weaponPos` + `_aimQuat` so visual recoil never skews shots 1-2 or the laser)
+      _tmpVecA
+        .set(activeDef.breechOffset.x, activeDef.breechOffset.y, activeDef.breechOffset.z)
+        .applyQuaternion(_aimQuat);
+      _breechWorld.x = _stockResult.weaponPos.x + _tmpVecA.x;
+      _breechWorld.y = _stockResult.weaponPos.y + _tmpVecA.y;
+      _breechWorld.z = _stockResult.weaponPos.z + _tmpVecA.z;
 
-      _tmpVecA.set(activeDef.muzzleOffset.x, activeDef.muzzleOffset.y, activeDef.muzzleOffset.z).applyQuaternion(_weaponQuat);
-      _muzzleWorld.x = weaponPosX + _tmpVecA.x;
-      _muzzleWorld.y = weaponPosY + _tmpVecA.y;
-      _muzzleWorld.z = weaponPosZ + _tmpVecA.z;
+      _tmpVecA
+        .set(activeDef.muzzleOffset.x, activeDef.muzzleOffset.y, activeDef.muzzleOffset.z)
+        .applyQuaternion(_aimQuat);
+      _muzzleWorld.x = _stockResult.weaponPos.x + _tmpVecA.x;
+      _muzzleWorld.y = _stockResult.weaponPos.y + _tmpVecA.y;
+      _muzzleWorld.z = _stockResult.weaponPos.z + _tmpVecA.z;
 
-      _tmpVecA.set(activeDef.ejectionOffset.x, activeDef.ejectionOffset.y, activeDef.ejectionOffset.z).applyQuaternion(_weaponQuat);
-      _ejectionWorld.x = weaponPosX + _tmpVecA.x;
-      _ejectionWorld.y = weaponPosY + _tmpVecA.y;
-      _ejectionWorld.z = weaponPosZ + _tmpVecA.z;
-
-      _tmpVecA.set(0, 0, -1).applyQuaternion(_weaponQuat);
+      _tmpVecA.set(0, 0, -1).applyQuaternion(_aimQuat).normalize();
       _aimDir.x = _tmpVecA.x;
       _aimDir.y = _tmpVecA.y;
       _aimDir.z = _tmpVecA.z;
+
+      // Visual muzzle & ejection port (follows rendered 3D weapon transform for muzzle flash & brass casings)
+      _tmpVecA
+        .set(activeDef.muzzleOffset.x, activeDef.muzzleOffset.y, activeDef.muzzleOffset.z)
+        .applyQuaternion(_weaponQuat);
+      _visualMuzzleWorld.x = weaponPosX + _tmpVecA.x;
+      _visualMuzzleWorld.y = weaponPosY + _tmpVecA.y;
+      _visualMuzzleWorld.z = weaponPosZ + _tmpVecA.z;
+
+      _tmpVecA
+        .set(activeDef.ejectionOffset.x, activeDef.ejectionOffset.y, activeDef.ejectionOffset.z)
+        .applyQuaternion(_weaponQuat);
+      _ejectionWorld.x = weaponPosX + _tmpVecA.x;
+      _ejectionWorld.y = weaponPosY + _tmpVecA.y;
+      _ejectionWorld.z = weaponPosZ + _tmpVecA.z;
 
       // Reload events & light haptics
       if (_weaponStepOut.reloadStarted) {
@@ -912,7 +932,24 @@ export function WeaponSystem({ onTriggerHaptics, resetSignal = 0 }: WeaponSystem
       if (_weaponStepOut.fired) {
         const randAngle = Math.random() * Math.PI * 2;
         const randRadius = Math.sqrt(Math.random());
-        applySpreadToDirection(_aimDir, _weaponStepOut.spreadRad, randAngle, randRadius, _spreadDir);
+        // Apply CS2 deterministic spray (pitch +up, yaw +right/-left) + effectiveSpreadRad
+        // in local weapon space (-Z forward), then rotate into world space via clean `_aimQuat`
+        applySprayAndSpreadToDirection(
+          _localNegZ,
+          _weaponStepOut.sprayPitchRad,
+          _weaponStepOut.sprayYawRad,
+          _weaponStepOut.effectiveSpreadRad,
+          randAngle,
+          randRadius,
+          _localShotDir
+        );
+        _tmpVecA
+          .set(_localShotDir.x, _localShotDir.y, _localShotDir.z)
+          .applyQuaternion(_aimQuat)
+          .normalize();
+        _spreadDir.x = _tmpVecA.x;
+        _spreadDir.y = _tmpVecA.y;
+        _spreadDir.z = _tmpVecA.z;
 
         const shotResult = resolveShotBallistics({
           weaponId: activeState.weaponId,
@@ -962,13 +999,13 @@ export function WeaponSystem({ onTriggerHaptics, resetSignal = 0 }: WeaponSystem
           });
         }
 
-        // Muzzle flash for firearms
+        // Muzzle flash for firearms (attached to rendered visual muzzle)
         if (!_weaponStepOut.isMelee) {
           muzzleFlashTimerRef.current = activeDef.silenced ? 0.02 : 0.036;
           const flash = muzzleFlashRef.current;
           if (flash) {
             flash.visible = true;
-            flash.position.set(_muzzleWorld.x, _muzzleWorld.y, _muzzleWorld.z);
+            flash.position.set(_visualMuzzleWorld.x, _visualMuzzleWorld.y, _visualMuzzleWorld.z);
             flash.quaternion.copy(_weaponQuat);
             flash.rotateZ(Math.random() * Math.PI * 2);
             const flashScale = activeDef.silenced ? 0.45 : activeDef.category === 'rifle' ? 1.15 : 0.78;
@@ -984,9 +1021,9 @@ export function WeaponSystem({ onTriggerHaptics, resetSignal = 0 }: WeaponSystem
           tr.active = true;
           tr.life = 0;
           tr.maxLife = 0.07;
-          tr.startX = _muzzleWorld.x;
-          tr.startY = _muzzleWorld.y;
-          tr.startZ = _muzzleWorld.z;
+          tr.startX = _visualMuzzleWorld.x;
+          tr.startY = _visualMuzzleWorld.y;
+          tr.startZ = _visualMuzzleWorld.z;
           tr.endX = shotResult.point.x;
           tr.endY = shotResult.point.y;
           tr.endZ = shotResult.point.z;
@@ -1116,9 +1153,9 @@ export function WeaponSystem({ onTriggerHaptics, resetSignal = 0 }: WeaponSystem
             _muzzleWorld.y + _aimDir.y * dist * 0.5,
             _muzzleWorld.z + _aimDir.z * dist * 0.5
           );
-          _tmpVecA.set(_aimDir.x, _aimDir.y, _aimDir.z).normalize();
-          _alignQuat.setFromUnitVectors(_negZAxis, _tmpVecA);
-          beam.quaternion.copy(_alignQuat);
+          // laserBeamGeo is rotated along local Z; copying `_aimQuat` directly aligns it
+          // 100% collinearly with `_aimDir` (-Z) at every angle (no setFromUnitVectors flip).
+          beam.quaternion.copy(_aimQuat);
           beam.scale.set(1, 1, Math.max(0.02, dist));
 
           if (hitPoint && hitNormal) {
@@ -1128,6 +1165,8 @@ export function WeaponSystem({ onTriggerHaptics, resetSignal = 0 }: WeaponSystem
               hitPoint.y + hitNormal.y * 0.008,
               hitPoint.z + hitNormal.z * 0.008
             );
+            const dotScale = clampNumber(0.85 + dist * 0.03, 0.85, 2.2);
+            dot.scale.set(dotScale, dotScale, dotScale);
           } else {
             dot.visible = false;
           }

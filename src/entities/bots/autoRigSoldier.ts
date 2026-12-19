@@ -144,7 +144,8 @@ export function buildAutoRiggedSoldier(
     const skinIndices = new Uint16Array(vCount * 4);
     const skinWeights = new Float32Array(vCount * 4);
 
-    const inv2SigmaSq = 1 / (2 * 0.055 * 0.055);
+    const inv2SigmaSq = 1 / (2 * 0.036 * 0.036);
+    const inv2KneeSigmaSq = 1 / (2 * 0.026 * 0.026);
 
     for (let i = 0; i < vCount; i += 1) {
       const nx = posAttr.getX(i) / H;
@@ -179,14 +180,14 @@ export function buildAutoRiggedSoldier(
       const rightLegMask = smoothstep(-0.005, 0.03, nx) * (1 - smoothstep(0.46, 0.52, ny));
 
       const wThighL =
-        leftLegMask * smoothstep(0.24, 0.30, ny) * Math.exp(-dThighL * dThighL * inv2SigmaSq);
+        leftLegMask * smoothstep(0.255, 0.295, ny) * Math.exp(-dThighL * dThighL * inv2KneeSigmaSq);
       const wKneeL =
-        leftLegMask * (1 - smoothstep(0.24, 0.30, ny)) * Math.exp(-dKneeL * dKneeL * inv2SigmaSq);
+        leftLegMask * (1 - smoothstep(0.255, 0.295, ny)) * Math.exp(-dKneeL * dKneeL * inv2KneeSigmaSq);
 
       const wThighR =
-        rightLegMask * smoothstep(0.24, 0.30, ny) * Math.exp(-dThighR * dThighR * inv2SigmaSq);
+        rightLegMask * smoothstep(0.255, 0.295, ny) * Math.exp(-dThighR * dThighR * inv2KneeSigmaSq);
       const wKneeR =
-        rightLegMask * (1 - smoothstep(0.24, 0.30, ny)) * Math.exp(-dKneeR * dKneeR * inv2SigmaSq);
+        rightLegMask * (1 - smoothstep(0.255, 0.295, ny)) * Math.exp(-dKneeR * dKneeR * inv2KneeSigmaSq);
 
       const wArmL =
         smoothstep(0.11, 0.16, -nx) *

@@ -150,15 +150,16 @@ export function syncBotVisualAndHitboxes(
     return;
   }
 
-  const speedRatio = Math.min(1, bot.speed / 3.5);
+  const speedRatio = Math.min(1, bot.speed / 3.4);
   const t = bot.animTimeSec;
-  const phaseL = t * 9.5;
+  // Natural tactical stride frequency scaled to speed (smooth idle breathing when stopped)
+  const phaseL = t * (6.8 + speedRatio * 3.2);
   const phaseR = phaseL + Math.PI;
   const swingL = Math.sin(phaseL);
   const swingR = Math.sin(phaseR);
-  const walkBob = (-Math.abs(swingL) * 0.04 + 0.012) * speedRatio;
-  const idleBreath = Math.sin(t * 2.4) * 0.008;
-  const hipTwist = swingL * 0.065 * speedRatio;
+  const walkBob = (-Math.abs(swingL) * 0.048 + 0.014) * speedRatio;
+  const idleBreath = Math.sin(t * 2.2) * 0.009;
+  const hipTwist = swingL * 0.085 * speedRatio;
 
   const isEngaging = bot.state === 'Engage';
   const recoilKick = bot.muzzleFlashTimerSec > 0 ? 1 : 0;
@@ -167,25 +168,27 @@ export function syncBotVisualAndHitboxes(
   if (rig) {
     const { hips, spine, head, thighL, kneeL, thighR, kneeR, armL, armR } = rig.bones;
 
-    // 1. Hips & Legs with real anatomical knee flexion (knee bends backward: negative X)
+    // 1. Hips & Legs with crisp human knee flexion (backward hinge: negative X)
     if (bot.isCrouching) {
-      hips.position.set(0, rig.restHipsY - 0.32, 0);
+      hips.position.set(0, rig.restHipsY - 0.34, 0);
       hips.rotation.set(0, 0, 0);
-      thighL.rotation.set(1.12, 0, -0.05);
-      kneeL.rotation.set(-1.55, 0, 0);
-      thighR.rotation.set(0.58, 0, 0.07);
-      kneeR.rotation.set(-1.68, 0, 0);
+      thighL.rotation.set(1.18, 0, -0.05);
+      kneeL.rotation.set(-1.62, 0, 0);
+      thighR.rotation.set(0.62, 0, 0.07);
+      kneeR.rotation.set(-1.74, 0, 0);
     } else {
-      hips.position.set(0, rig.restHipsY + walkBob, 0);
-      hips.rotation.set(0, hipTwist, 0);
+      // Tactical combat stance: subtle knee bend even when standing/aiming (not locked straight!)
+      const stanceBend = isEngaging ? 0.22 : 0.1;
+      hips.position.set(0, rig.restHipsY - stanceBend * 0.18 + walkBob, 0);
+      hips.rotation.set(0, hipTwist + (isEngaging ? 0.14 : 0), 0);
 
-      const leftThighRx = (swingL * 0.56 + 0.05) * speedRatio + (1 - speedRatio) * 0.03;
-      const swingFlexL = Math.max(0, Math.sin(phaseL + 1.7));
-      const leftKneeRx = -(0.06 + swingFlexL * 0.85) * speedRatio - (1 - speedRatio) * 0.05;
+      const leftThighRx = (swingL * 0.68 + 0.12) * speedRatio + (1 - speedRatio) * (stanceBend + 0.06);
+      const swingFlexL = Math.max(0, Math.sin(phaseL + 1.55));
+      const leftKneeRx = -(0.12 + swingFlexL * 1.15) * speedRatio - (1 - speedRatio) * (stanceBend * 1.6);
 
-      const rightThighRx = (swingR * 0.56 + 0.05) * speedRatio - (1 - speedRatio) * 0.03;
-      const swingFlexR = Math.max(0, Math.sin(phaseR + 1.7));
-      const rightKneeRx = -(0.06 + swingFlexR * 0.85) * speedRatio - (1 - speedRatio) * 0.05;
+      const rightThighRx = (swingR * 0.68 + 0.12) * speedRatio + (1 - speedRatio) * (stanceBend - 0.04);
+      const swingFlexR = Math.max(0, Math.sin(phaseR + 1.55));
+      const rightKneeRx = -(0.12 + swingFlexR * 1.15) * speedRatio - (1 - speedRatio) * (stanceBend * 1.5);
 
       thighL.rotation.set(leftThighRx, 0, 0);
       kneeL.rotation.set(leftKneeRx, 0, 0);
@@ -193,9 +196,13 @@ export function syncBotVisualAndHitboxes(
       kneeR.rotation.set(rightKneeRx, 0, 0);
     }
 
-    // 2. Spine & Head
-    const leanForward = bot.isCrouching ? -0.22 : isEngaging ? -0.05 : -speedRatio * 0.06;
-    spine.rotation.set(leanForward + hitFlinch * 0.5, bot.isCrouching ? 0 : -hipTwist, 0);
+    // 2. Spine & Head (slight forward combat lean + counter-twist so rifle stays locked on target)
+    const leanForward = bot.isCrouching ? -0.24 : isEngaging ? -0.1 : -speedRatio * 0.11;
+    spine.rotation.set(
+      leanForward + hitFlinch * 0.5,
+      bot.isCrouching ? 0 : -hipTwist - (isEngaging ? 0.14 : 0),
+      0
+    );
     head.rotation.set(
       (bot.isCrouching ? -0.14 : isEngaging ? 0.05 : speedRatio * 0.05) + hitFlinch * 0.5,
       0,
