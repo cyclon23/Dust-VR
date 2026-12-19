@@ -256,7 +256,7 @@ export function WeaponSystem({ onTriggerHaptics, resetSignal = 0 }: WeaponSystem
   // Laser & Muzzle flash refs
   const laserBeamRef = useRef<THREE.Mesh>(null);
   const laserDotRef = useRef<THREE.Mesh>(null);
-  const muzzleFlashRef = useRef<THREE.Mesh>(null);
+  const muzzleFlashRef = useRef<THREE.Group>(null);
   const muzzleFlashTimerRef = useRef(0);
 
   // InstancedMesh pool refs
@@ -407,11 +407,84 @@ export function WeaponSystem({ onTriggerHaptics, resetSignal = 0 }: WeaponSystem
       toneMapped: false,
     });
 
-    const muzzleGeo = new THREE.OctahedronGeometry(0.055, 0);
-    const muzzleMat = new THREE.MeshBasicMaterial({
-      color: '#fef08a',
+    // Procedural AAA additive-blended radial star-burst & fiery flame plume textures (zero external fetches)
+    const starCanvas = document.createElement('canvas');
+    starCanvas.width = 256;
+    starCanvas.height = 256;
+    const sCtx = starCanvas.getContext('2d')!;
+    sCtx.clearRect(0, 0, 256, 256);
+    // Fiery 5-spike star burst
+    sCtx.save();
+    sCtx.translate(128, 128);
+    for (let k = 0; k < 5; k++) {
+      sCtx.save();
+      sCtx.rotate((k * Math.PI * 2) / 5 + 0.2);
+      const grad = sCtx.createLinearGradient(0, 0, 0, -122);
+      grad.addColorStop(0.0, 'rgba(255, 255, 240, 1.0)');
+      grad.addColorStop(0.28, 'rgba(255, 210, 95, 0.92)');
+      grad.addColorStop(0.65, 'rgba(255, 110, 20, 0.45)');
+      grad.addColorStop(1.0, 'rgba(255, 60, 0, 0.0)');
+      sCtx.fillStyle = grad;
+      sCtx.beginPath();
+      sCtx.moveTo(-16, 0);
+      sCtx.quadraticCurveTo(-5, -62, 0, -122);
+      sCtx.quadraticCurveTo(5, -62, 16, 0);
+      sCtx.closePath();
+      sCtx.fill();
+      sCtx.restore();
+    }
+    // Hot incandescent core
+    const coreGrad = sCtx.createRadialGradient(0, 0, 2, 0, 0, 68);
+    coreGrad.addColorStop(0.0, 'rgba(255, 255, 255, 1.0)');
+    coreGrad.addColorStop(0.32, 'rgba(255, 232, 145, 0.95)');
+    coreGrad.addColorStop(0.68, 'rgba(255, 130, 30, 0.45)');
+    coreGrad.addColorStop(1.0, 'rgba(255, 60, 0, 0.0)');
+    sCtx.fillStyle = coreGrad;
+    sCtx.beginPath();
+    sCtx.arc(0, 0, 68, 0, Math.PI * 2);
+    sCtx.fill();
+    sCtx.restore();
+    const muzzleStarTex = new THREE.CanvasTexture(starCanvas);
+    muzzleStarTex.colorSpace = THREE.SRGBColorSpace;
+
+    // Longitudinal jet flame plume (pointing along -Z from barrel tip)
+    const plumeCanvas = document.createElement('canvas');
+    plumeCanvas.width = 256;
+    plumeCanvas.height = 128;
+    const pCtx = plumeCanvas.getContext('2d')!;
+    pCtx.clearRect(0, 0, 256, 128);
+    const pGrad = pCtx.createRadialGradient(28, 64, 4, 96, 64, 132);
+    pGrad.addColorStop(0.0, 'rgba(255, 255, 255, 1.0)');
+    pGrad.addColorStop(0.22, 'rgba(255, 224, 120, 0.95)');
+    pGrad.addColorStop(0.55, 'rgba(255, 122, 24, 0.55)');
+    pGrad.addColorStop(0.85, 'rgba(220, 55, 10, 0.16)');
+    pGrad.addColorStop(1.0, 'rgba(180, 30, 0, 0.0)');
+    pCtx.fillStyle = pGrad;
+    pCtx.beginPath();
+    pCtx.moveTo(8, 64);
+    pCtx.quadraticCurveTo(75, 14, 248, 64);
+    pCtx.quadraticCurveTo(75, 114, 8, 64);
+    pCtx.closePath();
+    pCtx.fill();
+    const muzzlePlumeTex = new THREE.CanvasTexture(plumeCanvas);
+    muzzlePlumeTex.colorSpace = THREE.SRGBColorSpace;
+
+    const muzzleStarGeo = new THREE.PlaneGeometry(0.15, 0.15);
+    const muzzleStarMat = new THREE.MeshBasicMaterial({
+      map: muzzleStarTex,
       transparent: true,
-      opacity: 0.92,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+      toneMapped: false,
+    });
+    const muzzlePlumeGeo = new THREE.PlaneGeometry(0.24, 0.11);
+    const muzzlePlumeMat = new THREE.MeshBasicMaterial({
+      map: muzzlePlumeTex,
+      transparent: true,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      side: THREE.DoubleSide,
       toneMapped: false,
     });
 
@@ -437,8 +510,12 @@ export function WeaponSystem({ onTriggerHaptics, resetSignal = 0 }: WeaponSystem
       laserBeamMat,
       laserDotGeo,
       laserDotMat,
-      muzzleGeo,
-      muzzleMat,
+      muzzleStarGeo,
+      muzzleStarMat,
+      muzzleStarTex,
+      muzzlePlumeGeo,
+      muzzlePlumeMat,
+      muzzlePlumeTex,
       padGeo,
       padMat,
     };
@@ -1595,15 +1672,34 @@ export function WeaponSystem({ onTriggerHaptics, resetSignal = 0 }: WeaponSystem
         name="tactical-laser-dot"
       />
 
-      {/* Brief Muzzle Flash */}
-      <mesh
+      {/* AAA Volumetric Additive Muzzle Flash (3 crossed fiery planes + dynamic point light) */}
+      <group
         ref={muzzleFlashRef}
-        geometry={vfx.muzzleGeo}
-        material={vfx.muzzleMat}
         visible={false}
-        frustumCulled={false}
         name="weapon-muzzle-flash"
-      />
+      >
+        <mesh
+          geometry={vfx.muzzleStarGeo}
+          material={vfx.muzzleStarMat}
+          position={[0, 0, -0.02]}
+          frustumCulled={false}
+        />
+        <mesh
+          geometry={vfx.muzzlePlumeGeo}
+          material={vfx.muzzlePlumeMat}
+          position={[0, 0, -0.11]}
+          rotation={[0, Math.PI / 2, 0]}
+          frustumCulled={false}
+        />
+        <mesh
+          geometry={vfx.muzzlePlumeGeo}
+          material={vfx.muzzlePlumeMat}
+          position={[0, 0, -0.11]}
+          rotation={[Math.PI / 2, Math.PI / 2, 0]}
+          frustumCulled={false}
+        />
+        <pointLight color="#ffaa42" intensity={7.5} distance={7.5} decay={2} />
+      </group>
 
       {/* Object-Pooled InstancedMesh VFX (4 draw calls total) */}
       <instancedMesh

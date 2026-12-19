@@ -307,22 +307,62 @@ export class SpatialAudioEngine {
   playTargetHit(pos: Vec3, isHeadshot: boolean): void {
     if (this.muted || !this.ctx || this.ctx.state !== 'running') return;
     const now = this.ctx.currentTime;
-    if (!this.voicePool.tryAcquire(now, 0.16)) return;
+    if (!this.voicePool.tryAcquire(now, 0.2)) return;
 
-    const panner = this.createPanner(pos, true, 3.0);
+    const panner = this.createPanner(pos, true, 4.0);
     if (!panner) return;
+
+    if (isHeadshot) {
+      // Authentic CS2 metallic helmet "DINK + CRUNCH" dual-tone overtone + impact snap
+      const osc1 = this.ctx.createOscillator();
+      const osc2 = this.ctx.createOscillator();
+      const g1 = this.ctx.createGain();
+      osc1.type = 'triangle';
+      osc2.type = 'sine';
+      osc1.frequency.setValueAtTime(2680, now);
+      osc1.frequency.exponentialRampToValueAtTime(1920, now + 0.16);
+      osc2.frequency.setValueAtTime(3940, now);
+      osc2.frequency.exponentialRampToValueAtTime(2980, now + 0.12);
+      g1.gain.setValueAtTime(0.46, now);
+      g1.gain.exponentialRampToValueAtTime(0.001, now + 0.19);
+      osc1.connect(g1);
+      osc2.connect(g1);
+      g1.connect(panner);
+      osc1.start(now);
+      osc2.start(now);
+      osc1.stop(now + 0.2);
+      osc2.stop(now + 0.14);
+
+      if (this.noiseBuffer) {
+        const snap = this.ctx.createBufferSource();
+        snap.buffer = this.noiseBuffer;
+        const hp = this.ctx.createBiquadFilter();
+        hp.type = 'bandpass';
+        hp.frequency.setValueAtTime(2400, now);
+        hp.Q.setValueAtTime(2.0, now);
+        const sg = this.ctx.createGain();
+        sg.gain.setValueAtTime(0.38, now);
+        sg.gain.exponentialRampToValueAtTime(0.001, now + 0.065);
+        snap.connect(hp);
+        hp.connect(sg);
+        sg.connect(panner);
+        snap.start(now);
+        snap.stop(now + 0.07);
+      }
+      return;
+    }
 
     const osc = this.ctx.createOscillator();
     const gain = this.ctx.createGain();
-    osc.type = isHeadshot ? 'triangle' : 'sine';
-    osc.frequency.setValueAtTime(isHeadshot ? 1950 : 480, now);
-    osc.frequency.exponentialRampToValueAtTime(isHeadshot ? 1420 : 210, now + 0.14);
-    gain.gain.setValueAtTime(isHeadshot ? 0.34 : 0.2, now);
-    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.15);
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(480, now);
+    osc.frequency.exponentialRampToValueAtTime(210, now + 0.11);
+    gain.gain.setValueAtTime(0.22, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.12);
     osc.connect(gain);
     gain.connect(panner);
     osc.start(now);
-    osc.stop(now + 0.155);
+    osc.stop(now + 0.125);
   }
 
   playPlayerDamaged(): void {

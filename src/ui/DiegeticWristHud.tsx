@@ -7,6 +7,8 @@ const _wristOffset = new THREE.Vector3();
 const _handQuat = new THREE.Quaternion();
 const _watchTiltLeft = new THREE.Quaternion().setFromEuler(new THREE.Euler(-0.42, 0.45, 0));
 const _watchTiltRight = new THREE.Quaternion().setFromEuler(new THREE.Euler(-0.42, -0.45, 0));
+const _watchForward = new THREE.Vector3();
+const _toHead = new THREE.Vector3();
 
 /**
  * 3D Diegetic Tactical Wrist Watch HUD:
@@ -43,8 +45,16 @@ export function DiegeticWristHud() {
 
     // Only show 3D wrist watch inside immersive VR (Desktop already has 2D HUD)
     const isVr = liveFrameState.metrics.sessionMode === 'vr';
-    group.visible = isVr;
-    if (!isVr) return;
+    if (!isVr) {
+      group.visible = false;
+      return;
+    }
+
+    // Never block iron sights while holding a rifle with two hands!
+    if (liveFrameState.twoHandedActive) {
+      group.visible = false;
+      return;
+    }
 
     const settings = useUiStore.getState().settings;
     // Place watch on non-dominant wrist using world-space 6DoF hand pose
@@ -56,8 +66,19 @@ export function DiegeticWristHud() {
     // Place cleanly behind the glove cuff on the inner wrist edge (facing the player's eyes)
     const innerX = useLeft ? 0.044 : -0.044;
     _wristOffset.set(innerX, 0.048, 0.132).applyQuaternion(_handQuat);
-    group.position.set(p.x + _wristOffset.x, p.y + _wristOffset.y, p.z + _wristOffset.z);
+    const wx = p.x + _wristOffset.x;
+    const wy = p.y + _wristOffset.y;
+    const wz = p.z + _wristOffset.z;
+    group.position.set(wx, wy, wz);
     group.quaternion.copy(_handQuat).multiply(useLeft ? _watchTiltLeft : _watchTiltRight);
+
+    // Tilt-to-view: only show when the watch screen is deliberately angled toward the player's eyes
+    _watchForward.set(0, 0, 1).applyQuaternion(group.quaternion);
+    const head = liveFrameState.playerHeadWorldPos;
+    _toHead.set(head.x - wx, head.y - wy, head.z - wz).normalize();
+    const facingEyes = _watchForward.dot(_toHead) > 0.45;
+    group.visible = facingEyes;
+    if (!facingEyes) return;
 
     // Redraw canvas at ~8 Hz to keep Quest 3 CPU budget tiny
     accumRef.current += delta;

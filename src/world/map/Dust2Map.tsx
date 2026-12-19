@@ -89,8 +89,43 @@ function applyWorldSpaceBoxMaterial(
                           * cos( vDustWorldPos.z * 0.21 - vDustWorldPos.y * 0.35 ) * 0.065;
           // Warm upper parapet sun-bleach
           float dustSunTop = smoothstep( 2.4, 4.4, vDustWorldPos.y ) * 0.06;
-          diffuseColor.rgb *= dustBaseAo * ( 1.0 + dustMacro + dustSunTop );
+          // True localized interior shadow for roofed tunnels & Long Doors (keeps exterior blazing bright!)
+          float inUpper = step( -36.5, vDustWorldPos.x ) * step( vDustWorldPos.x, -23.5 )
+                        * step( -17.5, vDustWorldPos.z ) * step( vDustWorldPos.z, 12.2 )
+                        * step( vDustWorldPos.y, 4.2 );
+          float inLower = step( -24.2, vDustWorldPos.x ) * step( vDustWorldPos.x, -16.8 )
+                        * step( -9.8, vDustWorldPos.z ) * step( vDustWorldPos.z, -4.1 )
+                        * step( vDustWorldPos.y, 4.2 );
+          float inLongDoors = step( 11.2, vDustWorldPos.x ) * step( vDustWorldPos.x, 21.8 )
+                            * step( 6.2, vDustWorldPos.z ) * step( vDustWorldPos.z, 14.8 )
+                            * step( vDustWorldPos.y, 4.2 );
+          float dustIndoorShade = mix( 1.0, 0.44, clamp( inUpper + inLower + inLongDoors, 0.0, 1.0 ) );
+          diffuseColor.rgb *= dustBaseAo * dustIndoorShade * ( 1.0 + dustMacro + dustSunTop );
           diffuseColor.rgb = mix( diffuseColor.rgb, vec3( 0.68, 0.58, 0.43 ), dustGround * 0.22 * ( 1.0 - abs( vDustWorldNorm.y ) ) );`
+        );
+    } else {
+      shader.fragmentShader = shader.fragmentShader
+        .replace(
+          '#include <common>',
+          `#include <common>
+          varying vec3 vDustWorldPos;
+          varying vec3 vDustWorldNorm;`
+        )
+        .replace(
+          '#include <map_fragment>',
+          `#include <map_fragment>
+          // True localized interior floor/crate shading inside roofed tunnels & Long Doors
+          float inUpper = step( -36.5, vDustWorldPos.x ) * step( vDustWorldPos.x, -23.5 )
+                        * step( -17.5, vDustWorldPos.z ) * step( vDustWorldPos.z, 12.2 )
+                        * step( vDustWorldPos.y, 4.2 );
+          float inLower = step( -24.2, vDustWorldPos.x ) * step( vDustWorldPos.x, -16.8 )
+                        * step( -9.8, vDustWorldPos.z ) * step( vDustWorldPos.z, -4.1 )
+                        * step( vDustWorldPos.y, 4.2 );
+          float inLongDoors = step( 11.2, vDustWorldPos.x ) * step( vDustWorldPos.x, 21.8 )
+                            * step( 6.2, vDustWorldPos.z ) * step( vDustWorldPos.z, 14.8 )
+                            * step( vDustWorldPos.y, 4.2 );
+          float dustIndoorShade = mix( 1.0, 0.46, clamp( inUpper + inLower + inLongDoors, 0.0, 1.0 ) );
+          diffuseColor.rgb *= dustIndoorShade;`
         );
     }
   };
@@ -182,17 +217,17 @@ function ModularDust2Map() {
         metalness: spec.metalness,
       });
       if (key === 'sandstoneWall') {
-        applyWorldSpaceBoxMaterial(mat, 0.42, true);
+        applyWorldSpaceBoxMaterial(mat, 0.62, true);
       } else if (key === 'sandstoneTrim') {
-        applyWorldSpaceBoxMaterial(mat, 0.5, true);
+        applyWorldSpaceBoxMaterial(mat, 0.72, true);
       } else if (key === 'sandFloor') {
-        applyWorldSpaceBoxMaterial(mat, 0.32, false);
+        applyWorldSpaceBoxMaterial(mat, 1.05, false);
       } else if (key === 'concrete') {
-        applyWorldSpaceBoxMaterial(mat, 0.36, false);
-      } else if (key === 'woodCrate') {
         applyWorldSpaceBoxMaterial(mat, 0.72, false);
+      } else if (key === 'woodCrate') {
+        applyWorldSpaceBoxMaterial(mat, 1.05, false);
       } else if (key === 'metalDoor') {
-        applyWorldSpaceBoxMaterial(mat, 0.55, false);
+        applyWorldSpaceBoxMaterial(mat, 0.78, false);
       }
       mats[key] = mat;
       castGroups[key] = [];

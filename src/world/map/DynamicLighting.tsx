@@ -4,7 +4,6 @@ import * as THREE from 'three';
 import { liveFrameState } from '@core/runtimeStore';
 
 const _sunExteriorColor = new THREE.Color('#fff1d2');
-const _sunInteriorColor = new THREE.Color('#a8bed6');
 const _hemiSkyExterior = new THREE.Color('#dbeafe');
 const _hemiSkyInterior = new THREE.Color('#5a6b82');
 const _hemiGroundExterior = new THREE.Color('#a88454');
@@ -21,10 +20,10 @@ interface TunnelLantern {
 }
 
 const INTERIOR_LANTERNS: readonly TunnelLantern[] = [
-  { id: 'upper-tunnels-south', position: [-30.0, 3.65, 3.0], intensity: 7.5, distance: 16 },
-  { id: 'upper-tunnels-north', position: [-30.0, 3.65, -10.5], intensity: 8.5, distance: 16 },
-  { id: 'lower-tunnels-mid', position: [-20.5, 3.55, -7.0], intensity: 7.5, distance: 14 },
-  { id: 'long-doors-room', position: [16.5, 3.65, 10.5], intensity: 8.0, distance: 15 },
+  { id: 'upper-tunnels-south', position: [-30.0, 3.65, 3.0], intensity: 13.5, distance: 17 },
+  { id: 'upper-tunnels-north', position: [-30.0, 3.65, -10.5], intensity: 14.5, distance: 17 },
+  { id: 'lower-tunnels-mid', position: [-20.5, 3.55, -7.0], intensity: 13.0, distance: 15 },
+  { id: 'long-doors-room', position: [16.5, 3.65, 10.5], intensity: 14.0, distance: 16 },
 ];
 
 /**
@@ -71,28 +70,31 @@ export function DynamicLighting() {
     const blend = indoorBlendRef.current + (target - indoorBlendRef.current) * alpha;
     indoorBlendRef.current = blend;
 
+    // Keep outdoor desert sun at FULL bright intensity ALWAYS so looking outside from
+    // under a roof shows blazing bright exterior sunlight (interior darkness comes from
+    // localized world-space roof occlusion + real shadows + warm tunnel lanterns).
     const sun = sunRef.current;
     if (sun) {
-      sun.intensity = THREE.MathUtils.lerp(1.95, 0.48, blend);
-      sun.color.copy(_sunExteriorColor).lerp(_sunInteriorColor, blend);
+      sun.intensity = 2.1;
+      sun.color.copy(_sunExteriorColor);
     }
 
     const hemi = hemiRef.current;
     if (hemi) {
-      hemi.intensity = THREE.MathUtils.lerp(0.84, 0.36, blend);
-      hemi.color.copy(_hemiSkyExterior).lerp(_hemiSkyInterior, blend);
-      hemi.groundColor.copy(_hemiGroundExterior).lerp(_hemiGroundInterior, blend);
+      hemi.intensity = THREE.MathUtils.lerp(0.84, 0.56, blend);
+      hemi.color.copy(_hemiSkyExterior).lerp(_hemiSkyInterior, blend * 0.55);
+      hemi.groundColor.copy(_hemiGroundExterior).lerp(_hemiGroundInterior, blend * 0.55);
     }
 
-    // Modulate IBL reflection brightness so weapons & CT armor dim inside tunnels
-    scene.environmentIntensity = THREE.MathUtils.lerp(0.78, 0.26, blend);
+    // Subtle eye-adaptation on IBL reflections so your weapon darkens under a roof while outside stays sunlit
+    scene.environmentIntensity = THREE.MathUtils.lerp(0.82, 0.34, blend);
 
-    // Smooth atmospheric fog shift
+    // Keep distant desert horizon bright; only gently warm/soften fog
     if (scene.fog && scene.fog instanceof THREE.Fog) {
-      _tmpColor.copy(_fogExteriorColor).lerp(_fogInteriorColor, blend);
+      _tmpColor.copy(_fogExteriorColor).lerp(_fogInteriorColor, blend * 0.25);
       scene.fog.color.copy(_tmpColor);
-      scene.fog.near = THREE.MathUtils.lerp(56, 12, blend);
-      scene.fog.far = THREE.MathUtils.lerp(195, 58, blend);
+      scene.fog.near = THREE.MathUtils.lerp(56, 36, blend);
+      scene.fog.far = THREE.MathUtils.lerp(195, 140, blend);
     }
   });
 

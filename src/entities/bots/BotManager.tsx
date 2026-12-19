@@ -229,7 +229,7 @@ function createEntryFromAgent(agent: BotAgent, spawnPos: Vec3, spawnYaw: number)
         shape: {
           kind: 'sphere',
           center: { x: spawnPos.x, y: spawnPos.y + 1.60, z: spawnPos.z },
-          radius: 0.155,
+          radius: 0.18,
         },
       },
       {
